@@ -58,7 +58,7 @@
      HTTP-cached copy of app.js cannot silently outlive a deploy
      (the app's v103 stale-shell trap, lighter form). The test
      suite pins the HTML URLs to this value — bump both together. */
-  var BUILD_STAMP = 'v87';
+  var BUILD_STAMP = 'v88';
 
   var DEFAULT_ENDPOINT = 'https://tsg-biom-api.vercel.app';
   var LS_ENDPOINT = 'tsgBiomControl.endpoint';
@@ -183,6 +183,15 @@
       idsTotal: profiles.length,
       /* v83: comparison context for the KPI cards (Phase 1 D1) */
       blocked: profiles.filter(function (p) { return p && p.blocked === true && p.deleted !== true; }).length,
+      /* v116: ACTIVE accounts — live profiles whose last
+         activity (their own last landed write, or their owner
+         device's last contact, the presence heartbeat
+         included — the API's lastActiveTs) falls within the
+         last 24 hours. The card labels the window exactly:
+         "device contact in the last 24 hours". */
+      activeUsers: profiles.filter(function (p) {
+        return p && p.deleted !== true && typeof p.lastActiveTs === 'number' && p.lastActiveTs >= Date.now() - 86400000;
+      }).length,
       scansLast24h: last === null ? 0 : scans.filter(function (x) { return typeof x.ts === 'number' && x.ts > last - 86400000 && x.ts <= last; }).length,
       lastScanTs: last,
       /* v81: the research-frame count (simulation mode), when
@@ -228,6 +237,10 @@
        numbers, in his order — enrollments, blocked, Biom IDs —
        then the scan totals. */
     return card('Enrollments', stats.profiles, 'people with a palm registered') +
+      /* v116: the live user counter the Chairman asked for —
+         how many accounts are active, with the window stated
+         on the card so the number is honest. */
+      card('Active users', stats.activeUsers || 0, 'device contact in the last 24 hours') +
       card('Blocked', stats.blocked || 0, stats.blocked ? 'accounts stopped right now' : 'no accounts blocked', false, (stats.blocked || 0) > 0 ? 'bad' : '') +
       card('Biom IDs', stats.idsTotal != null ? stats.idsTotal : stats.profiles, 'IDs issued in total, removed included') +
       card('Total scans', stats.totalScans, 'records synced · ' + (stats.scansLast24h || 0) + ' in the last 24h') +
@@ -356,6 +369,15 @@
         '<td data-label="AI templates" class="num">' + c.emb + '</td>' +
         '<td data-label="Version" class="num">' + esc(typeof p.version === 'number' ? p.version : '—') + '</td>' +
         '<td data-label="Status">' + status + '</td>' +
+        /* v116: presence, the device's last-seen IP and the
+           last-active time ride the row — the per-user detail
+           the Chairman asked the dashboard to show. The IP
+           prefers the owner device's last-seen address (the
+           freshest sighting) and falls back to the profile's
+           own last write. */
+        '<td data-label="Presence">' + presenceHtml(p) + '</td>' +
+        '<td data-label="IP address">' + esc(p.deviceLastIp || p.lastIp || '—') + '</td>' +
+        '<td data-label="Last active">' + esc(typeof p.lastActiveTs === 'number' ? fmtDhaka(p.lastActiveTs) : '—') + '</td>' +
         '</tr>';
     }).join('');
   }
@@ -524,6 +546,30 @@
   /* The latest network sighting for a person: the profile's own
      last-write stamp vs the newest scan record carrying an IP —
      whichever is newer wins. */
+  /* v116 (presence): a user is ONLINE while their owner
+     device's last contact — any authenticated contact or the
+     app's ~30 s presence heartbeat — is within 90 seconds.
+     The window is stated on the card and in RESULTS: with a
+     30 s heartbeat and a 5 s dashboard poll, "online" lags
+     reality by at most about two minutes, and going offline
+     is detected when the window lapses. Offline users show
+     WHEN they were last seen instead. The device clock is
+     the API's deviceLastSeenTs; a profile whose device has
+     never been seen has no presence to show. */
+  var ONLINE_WINDOW_MS = 90000;
+  function presenceOf(p, now) {
+    var ts = p && typeof p.deviceLastSeenTs === 'number' ? p.deviceLastSeenTs : null;
+    if (ts === null) return { online: false, ts: null, label: 'No contact recorded' };
+    var t = typeof now === 'number' ? now : Date.now();
+    if (t - ts <= ONLINE_WINDOW_MS) return { online: true, ts: ts, label: 'Online' };
+    return { online: false, ts: ts, label: 'Last seen ' + fmtDhaka(ts) };
+  }
+  function presenceHtml(p, now) {
+    var pr = presenceOf(p, now);
+    return '<span class="presence ' + (pr.online ? 'presence-on' : 'presence-off') + '" data-presence-for="' + esc(p && p.biomId || '') + '">' +
+      '<span class="presence-dot" aria-hidden="true"></span>' + esc(pr.label) + '</span>';
+  }
+
   function latestNet(p, scans) {
     var best = null;
     if (p && p.lastIp) best = { ip: p.lastIp, country: p.lastGeoCountry || '', city: p.lastGeoCity || '', ts: typeof p.updatedTs === 'number' ? p.updatedTs : 0 };
@@ -561,12 +607,20 @@
 
     /* --- network: registration + latest seen --- */
     var latest = latestNet(p, scans);
+    /* v116: the owner device's last-seen IP is the freshest
+       sighting of all — when it is newer than the profile's
+       own stamps it becomes the Latest seen line. */
+    if (p.deviceLastIp && typeof p.deviceLastSeenTs === 'number' && (!latest || typeof latest.ts !== 'number' || p.deviceLastSeenTs > latest.ts)) {
+      latest = { ip: p.deviceLastIp, country: null, city: null, ts: p.deviceLastSeenTs };
+    }
     html += '<article class="profile-card detail-card">' +
       '<h3>Network</h3>' +
       '<dl class="profile-meta">' +
       '<div><dt>Registered from</dt><dd>' + esc(netLine(p.regIp, p.regGeoCountry, p.regGeoCity)) + '</dd></div>' +
       '<div><dt>Latest seen</dt><dd>' + esc(latest ? netLine(latest.ip, latest.country, latest.city) : 'Not captured') + '</dd></div>' +
       (latest && latest.ts ? '<div><dt>Latest seen at</dt><dd>' + esc(fmtDhaka(latest.ts)) + '</dd></div>' : '') +
+      '<div><dt>Presence</dt><dd>' + presenceHtml(p) + '</dd></div>' +
+      (typeof p.lastActiveTs === 'number' ? '<div><dt>Last active</dt><dd>' + esc(fmtDhaka(p.lastActiveTs)) + '</dd></div>' : '') +
       '</dl>' +
       ((p.regIp || latest) ? '' : '<p class="fineprint">IP and coarse location are stamped by the server when records arrive. They appear here after this person\'s phone next syncs on the v78 build.</p>') +
       '</article>';
@@ -789,6 +843,10 @@
        written before v79 carry no actor: they were all the
        Chairman's manual actions and render as such. */
     function actionBadge(e) {
+      /* v116: the master reset is its own action — it must
+         never fall through to the default badge and read as
+         an unblock. */
+      if (e.action === 'master-reset') return '<span class="badge badge-denied">Master reset</span>';
       if (e.action === 'revoke-device') return '<span class="badge badge-denied">Device revoked</span>';
       if (e.action === 'block') return e.actor === 'system'
         ? '<span class="badge badge-denied">Auto-block</span>'
@@ -918,10 +976,20 @@
         var out = { ok: false, error: err }; out[key] = null; return out;
       });
     }
+    var epochSeen = null;
     return Promise.all([
       settle(fetchJson(endpoint, readKey, '/api/scans', fetchFn).then(function (j) { return Array.isArray(j.scans) ? j.scans : []; }), 'scans'),
-      settle(fetchJson(endpoint, readKey, '/api/profiles?summary=1', fetchFn).then(function (j) { return Array.isArray(j.profiles) ? j.profiles : []; }), 'profiles')
-    ]).then(function (r) { return { scans: r[0], profiles: r[1] }; });
+      settle(fetchJson(endpoint, readKey, '/api/profiles?summary=1', fetchFn).then(function (j) {
+        /* v116: the summary body's reset epoch rides along
+           (the Settings reset card shows the current epoch). */
+        if (typeof j.resetEpoch === 'number') epochSeen = j.resetEpoch;
+        return Array.isArray(j.profiles) ? j.profiles : [];
+      }), 'profiles')
+    ]).then(function (r) {
+      var out = { scans: r[0], profiles: r[1] };
+      if (epochSeen !== null && out.profiles.ok) out.profiles.resetEpoch = epochSeen;
+      return out;
+    });
   }
 
   /* v83: the research count WITH its reason. loadResearchCount
@@ -1189,6 +1257,55 @@
       '<button type="button" class="btn btn-danger" data-action="research-delete-arm"' + (ui.busy ? ' disabled' : '') + '>Delete stored frames for this code</button>' + msg;
   }
 
+  /* The DEVELOPMENT master reset control (Settings, v116 —
+     the Chairman's order, 2026-12-01; a development-mode
+     feature, for testing). ui = { adminKeyPresent, armed,
+     busy, message, tone, epoch }. Two-step like the device
+     restore: the first tap ARMS and shows exactly what will
+     happen — including the honest boundary — and only the
+     separate Confirm fires the POST. The copy states the
+     propagation contract plainly: the wipe reaches every
+     device on its next online open, before the wallet is
+     used; a phone that stays offline keeps its stale local
+     copy until then, and its old credential is already dead
+     server-side, so stale data can never sync back. */
+  function renderMasterResetHtml(ui) {
+    ui = ui || {};
+    var msg = ui.message
+      ? (ui.tone === 'err'
+        ? '<p class="form-error" role="alert">' + esc(ui.message) + '</p>'
+        : '<p class="ok-note" role="status">' + esc(ui.message) + '</p>')
+      : '';
+    if (!ui.adminKeyPresent) {
+      return '<p class="fineprint">The master reset is not set up on this browser yet. Add the <strong>admin key</strong> in Connection above to enable it — the reset is protected by the admin key, not the read key.</p>' + msg;
+    }
+    var epochLine = typeof ui.epoch === 'number'
+      ? '<p class="fineprint">Current reset epoch: <strong>' + esc(ui.epoch) + '</strong>. The next reset raises it by one.</p>'
+      : '';
+    if (ui.armed) {
+      return '<p class="fineprint"><strong>Development master reset — this wipes the whole system.</strong> ' +
+        'Every profile and palm bank, every scan record, every payment binding and every device credential is deleted, and account numbering restarts — the next registration is TSGB1. ' +
+        'The reset also reaches every phone and laptop: on its next online open, each device wipes its own local BIOM data before the wallet can be used and starts on the fresh registration flow. ' +
+        'A device that stays offline keeps its stale local copy until that next online open — its old credential is already dead on the server, so the stale data can never sync back. ' +
+        'What survives: this admin log (the reset is recorded in it) and the blocked-IP list. This cannot be undone.</p>' +
+        epochLine +
+        '<button type="button" class="btn btn-danger" data-action="master-reset-confirm"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? 'Working…' : 'Confirm master reset — wipe everything') + '</button> ' +
+        '<button type="button" class="btn btn-light" data-action="master-reset-cancel"' + (ui.busy ? ' disabled' : '') + '>Cancel</button>' + msg;
+    }
+    return '<p class="fineprint">Development only — for testing. Wipes every profile, bank, scan record, payment binding and device credential on the server, restarts account numbering at TSGB1, and makes every device wipe itself on its next online open. The admin log and the blocked-IP list survive.</p>' +
+      epochLine +
+      '<button type="button" class="btn btn-danger" data-action="master-reset-arm"' + (ui.busy ? ' disabled' : '') + '>Master reset…</button>' + msg;
+  }
+
+  /* The DEVELOPMENT master reset call (v116): POST
+     /api/admin/reset with the explicit confirm field the API
+     requires. Resolves the API's answer ({ ok, resetEpoch,
+     wiped }) — the wiring shows the counts and refreshes into
+     the clean empty state. */
+  function masterReset(endpoint, adminKey, fetchFn) {
+    return adminFetch(endpoint, adminKey, '/api/admin/reset', { masterReset: true }, fetchFn);
+  }
+
   /* ---------------- credential seal (v63) -----------------------
      AES-GCM-256 under a PBKDF2-SHA-256 key derived from the
      dashboard password (600,000 iterations, random 16-byte salt,
@@ -1308,6 +1425,12 @@
     adminBlockedIps: adminBlockedIps,
     adminResearchDelete: adminResearchDelete,
     renderResearchDeleteHtml: renderResearchDeleteHtml,
+    /* v116: presence + the development master reset. */
+    ONLINE_WINDOW_MS: ONLINE_WINDOW_MS,
+    presenceOf: presenceOf,
+    presenceHtml: presenceHtml,
+    renderMasterResetHtml: renderMasterResetHtml,
+    masterReset: masterReset,
     deviceSetRevoked: deviceSetRevoked,
     renderDeviceControlHtml: renderDeviceControlHtml,
     latestAppVersion: latestAppVersion,
@@ -1333,7 +1456,7 @@
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
   var els = {};
-  var state = { scans: [], profiles: [], research: null, researchState: { status: 'loading' }, sectionErrors: { scans: null, profiles: null }, lastUpdatedTs: null, bankPage: 0, scanPage: 0, bankQueryKey: '', scanQueryKey: '', loading: false, timer: null, bankSort: { key: 'name', dir: 1 }, displayedProfiles: [] };
+  var state = { scans: [], profiles: [], research: null, researchState: { status: 'loading' }, sectionErrors: { scans: null, profiles: null }, lastUpdatedTs: null, bankPage: 0, scanPage: 0, bankQueryKey: '', scanQueryKey: '', loading: false, timer: null, presenceTimer: null, resetEpoch: null, bankSort: { key: 'name', dir: 1 }, displayedProfiles: [] };
   /* v63: the unsealed credentials live ONLY in this variable —
      memory, never storage. Locked means null, and refresh()
      does nothing while locked, so no API call can happen
@@ -1347,6 +1470,9 @@
      is refused, so the destructive POST can only ever target the
      exact code the Chairman read back in the confirm step. */
   var researchUi = { armed: false, armedCode: '', busy: false, message: '', tone: '' };
+  /* v116: the development master-reset control's UI state
+     (same two-step arm/confirm discipline as researchUi). */
+  var masterUi = { armed: false, busy: false, message: '', tone: '' };
   /* v87: device un-revoke state. The admin log is append-only —
      a successful restore does not rewrite the revocation entry,
      so the devices restored during THIS session are remembered
@@ -1452,6 +1578,7 @@
         : 'No admin key saved yet — Block / Unblock stays disabled until one is added.';
       els.fieldAdminRemoveWrap.hidden = !sessionCreds.adminKey;
       renderResearchDelete();
+      renderMasterReset();
       loadAdminLog();
     } else {
       els.endpointInput.disabled = false;
@@ -1656,8 +1783,11 @@
      data already on screen. Manual refresh keeps its feedback. */
   function dataSignature() {
     var s = state.scans.map(function (x) { return [x.id || '', x.ts || 0, x.result || ''].join(':'); }).join('|');
-    var p = state.profiles.map(function (x) { return [x.biomId || '', x.version || 0, x.blocked ? 1 : 0, x.deleted ? 1 : 0].join(':'); }).join('|');
-    return s.length + '/' + p.length + '/' + s + '/' + p;
+    /* v116: the activity fields ride the signature — a
+       heartbeat moving a user's last-active time or IP is a
+       real change the live view must show, not a no-op tick. */
+    var p = state.profiles.map(function (x) { return [x.biomId || '', x.version || 0, x.blocked ? 1 : 0, x.deleted ? 1 : 0, x.lastActiveTs || 0, x.deviceLastSeenTs || 0, x.deviceLastIp || ''].join(':'); }).join('|');
+    return s.length + '/' + p.length + '/' + (state.resetEpoch || 0) + '/' + s + '/' + p;
   }
   function refresh(silent) {
     var creds = sessionCreds;
@@ -1677,8 +1807,8 @@
       els.statsGrid.innerHTML = '<div class="skelstat"><div class="skelbar w40"></div><div class="skelbar w65"></div></div>' +
         '<div class="skelstat"><div class="skelbar w40"></div><div class="skelbar w65"></div></div>' +
         '<div class="skelstat"><div class="skelbar w40"></div><div class="skelbar w65"></div></div>';
-      if (els.banksTableBody) els.banksTableBody.innerHTML = '<tr class="skeltrow"><td colspan="8"><div class="skelbar w65"></div></td></tr>' +
-        '<tr class="skeltrow"><td colspan="8"><div class="skelbar w40"></div></td></tr>';
+      if (els.banksTableBody) els.banksTableBody.innerHTML = '<tr class="skeltrow"><td colspan="11"><div class="skelbar w65"></div></td></tr>' +
+        '<tr class="skeltrow"><td colspan="11"><div class="skelbar w40"></div></td></tr>';
       if (els.recentScansBody) els.recentScansBody.innerHTML = '<tr class="skeltrow"><td colspan="4"><div class="skelbar w85"></div></td></tr>';
       if (els.scansCards) els.scansCards.innerHTML = '<div class="skelcard"><div class="skelbar w65"></div><div class="skelbar w40"></div></div>';
       els.profilesGrid.innerHTML = '<div class="skelcard"><div class="skelbar w65"></div><div class="skelbar w40"></div><div class="skelbar w85"></div></div>' +
@@ -1695,7 +1825,7 @@
         var failed = [];
         if (res.scans.ok) { state.scans = res.scans.scans; state.sectionErrors.scans = null; }
         else { state.sectionErrors.scans = res.scans.error; failed.push(res.scans.error); }
-        if (res.profiles.ok) { state.profiles = res.profiles.profiles; state.sectionErrors.profiles = null; }
+        if (res.profiles.ok) { state.profiles = res.profiles.profiles; state.sectionErrors.profiles = null; if (typeof res.profiles.resetEpoch === 'number') state.resetEpoch = res.profiles.resetEpoch; }
         else { state.sectionErrors.profiles = res.profiles.error; failed.push(res.profiles.error); }
         if (failed.length < 2) {
           state.lastUpdatedTs = Date.now();
@@ -1746,15 +1876,46 @@
       });
   }
 
+  /* v116 (FULLY LIVE — the Chairman's order, 2026-12-01):
+     the summary polls every ~5 s, silently — no spinner, no
+     banner, and an unchanged tick re-renders nothing at all
+     (the dataSignature gate in refresh). Between polls a 5 s
+     presence ticker updates ONLY the presence cells in
+     place: online state is time-derived, so a user crossing
+     the 90 s window flips to "Last seen …" with no data
+     change, no fetch and no re-render. New registrations and
+     records appear on the next poll, in place — never a page
+     reload. */
   function startAutoRefresh() {
     stopAutoRefresh();
-    state.timer = window.setInterval(function () { refresh(true); }, 30000);
+    state.timer = window.setInterval(function () { refresh(true); }, 5000);
+    state.presenceTimer = window.setInterval(tickPresence, 5000);
+  }
+
+  function tickPresence() {
+    var now = Date.now();
+    var byId = {};
+    state.profiles.forEach(function (p) { if (p && p.biomId) byId[p.biomId] = p; });
+    document.querySelectorAll('[data-presence-for]').forEach(function (el) {
+      var p = byId[el.getAttribute('data-presence-for')];
+      if (!p) return;
+      var pr = Core.presenceOf(p, now);
+      var cls = 'presence ' + (pr.online ? 'presence-on' : 'presence-off');
+      if (el.className !== cls) el.className = cls;
+      for (var i = 0; i < el.childNodes.length; i++) {
+        if (el.childNodes[i].nodeType === 3 && el.childNodes[i].nodeValue !== pr.label) el.childNodes[i].nodeValue = pr.label;
+      }
+    });
   }
 
   function stopAutoRefresh() {
     if (state.timer !== null) {
       window.clearInterval(state.timer);
       state.timer = null;
+    }
+    if (state.presenceTimer !== null) {
+      window.clearInterval(state.presenceTimer);
+      state.presenceTimer = null;
     }
     /* v83: stopping the TIMER (lock, disconnect, 401) no longer
        touches the toggle — the toggle mirrors the persisted
@@ -1777,7 +1938,7 @@
      unhides the node). Clear every rendered record container;
      the renderers repaint them on the next unlock + refresh. */
   function clearRendered() {
-    ['statsGrid', 'profilesGrid', 'scansBody', 'banksTableBody', 'recentScansBody', 'scansCards', 'bankDrawerBody', 'vaultHealth', 'adminLogBody', 'blockedIpsBody', 'researchDeleteBody'].forEach(function (id) {
+    ['statsGrid', 'profilesGrid', 'scansBody', 'banksTableBody', 'recentScansBody', 'scansCards', 'bankDrawerBody', 'vaultHealth', 'adminLogBody', 'blockedIpsBody', 'researchDeleteBody', 'masterResetBody'].forEach(function (id) {
       if (els[id]) els[id].innerHTML = '';
     });
   }
@@ -1941,9 +2102,55 @@
       });
   }
 
+  /* v116: the DEVELOPMENT master reset control (Settings).
+     Two-step: arm shows the full contract (Core copy), confirm
+     fires the POST. On success the dashboard refreshes into
+     the clean empty state — counters at zero — and the admin
+     log is reloaded so the master-reset entry is visible. */
+  function renderMasterReset() {
+    if (!els.masterResetBody) return;
+    els.masterResetBody.innerHTML = Core.renderMasterResetHtml({
+      adminKeyPresent: !!(sessionCreds && sessionCreds.adminKey),
+      armed: masterUi.armed, busy: masterUi.busy,
+      message: masterUi.message, tone: masterUi.tone,
+      epoch: state.resetEpoch
+    });
+  }
+
+  function runMasterReset() {
+    if (!sessionCreds || !sessionCreds.adminKey || masterUi.busy) return;
+    masterUi.busy = true;
+    masterUi.message = '';
+    renderMasterReset();
+    Core.masterReset(sessionCreds.endpoint, sessionCreds.adminKey)
+      .then(function (res) {
+        masterUi.busy = false;
+        masterUi.armed = false;
+        masterUi.tone = 'ok';
+        var wiped = res && res.wiped ? res.wiped : {};
+        if (res && typeof res.resetEpoch === 'number') state.resetEpoch = res.resetEpoch;
+        masterUi.message = 'Master reset done. Wiped: ' + (wiped.profiles || 0) + ' profiles, ' + (wiped.scans || 0) + ' scan records, ' + (wiped.devices || 0) + ' device credentials. ' +
+          'Account numbering restarts at TSGB1 (reset epoch ' + (res && typeof res.resetEpoch === 'number' ? res.resetEpoch : '—') + '). ' +
+          'Devices wipe themselves on their next online open. The admin log and the blocked-IP list were kept.';
+        renderMasterReset();
+        renderAdminLog();
+        refresh();
+      })
+      .catch(function (err) {
+        masterUi.busy = false;
+        masterUi.tone = 'err';
+        if (err && err.status === 503) masterUi.message = 'Admin controls are not configured on the server. Set BIOM_ADMIN_KEY in the API project\'s environment variables on Vercel and redeploy — the reset stays off until then (it never fails open).';
+        else if (err && err.status === 401) masterUi.message = 'The admin key was refused by the API. Check the admin key in Connection above against BIOM_ADMIN_KEY on the server.';
+        else if (err && err.body && err.body.error) masterUi.message = 'The API refused: ' + err.body.error + '.';
+        else masterUi.message = 'Could not reach the API. Check your connection and try again.';
+        renderMasterReset();
+      });
+  }
+
   function lock() {
     sessionCreds = null;
     researchUi = { armed: false, armedCode: '', busy: false, message: '', tone: '' };
+    masterUi = { armed: false, busy: false, message: '', tone: '' };
     logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
     drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
     adminLogEntries = [];
@@ -1966,7 +2173,7 @@
      'passwordInput', 'passwordConfirmInput', 'passwordLabel', 'fieldConfirmWrap', 'setupError', 'connectBtn',
      'setupIntroFresh', 'setupIntroMigrate', 'setupIntroManage', 'fieldEndpointWrap', 'fieldKeyWrap',
      'firstRunTextFresh', 'firstRunTextMigrate', 'firstRunSettingsBtn',
-     'adminActivityCard', 'adminLogBody', 'blockedIpsBody', 'researchDeleteBody', 'adminLogRefreshBtn', 'settingsBackBtn', 'settingsNavLink', 'bottomSettingsLink',
+     'adminActivityCard', 'adminLogBody', 'blockedIpsBody', 'researchDeleteBody', 'masterResetBody', 'adminLogRefreshBtn', 'settingsBackBtn', 'settingsNavLink', 'bottomSettingsLink',
      'lockForm', 'lockPasswordInput', 'lockError', 'unlockBtn', 'lockResetBtn',
      'errorBanner', 'errorText', 'reenterBtn',
      'statusBanner', 'statusText', 'statsGrid', 'profilesGrid', 'profilesEmpty',
@@ -2040,6 +2247,28 @@
         } else if (action === 'research-delete-confirm') {
           if (!researchUi.armed || !researchUi.armedCode) return;
           runResearchDelete();
+        }
+      });
+    }
+    /* v116: the master-reset control's clicks (Settings →
+       Development — master reset). Arm and cancel only change
+       the control; confirm fires the reset. */
+    if (els.masterResetBody) {
+      els.masterResetBody.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('[data-action]') : null;
+        if (!btn) return;
+        var action = btn.getAttribute('data-action');
+        if (action === 'master-reset-arm') {
+          masterUi.armed = true;
+          masterUi.message = '';
+          renderMasterReset();
+        } else if (action === 'master-reset-cancel') {
+          masterUi.armed = false;
+          masterUi.message = '';
+          renderMasterReset();
+        } else if (action === 'master-reset-confirm') {
+          if (!masterUi.armed) return;
+          runMasterReset();
         }
       });
     }

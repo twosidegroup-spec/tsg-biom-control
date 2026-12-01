@@ -839,9 +839,66 @@ async function main() {
      app.js could silently outlive a deploy (the app's v103
      trap, lighter form). The HTML now loads versioned assets
      and the stamp must match the one app.js carries. */
-  check('V87 SHELL index.html loads versioned assets matching the app.js build stamp',
+  check('V87 SHELL index.html loads versioned assets matching the app.js build stamp (v88 named pin change: the console carries the v88 release stamp for the combined v114+v115+v116 push)',
     pageHtml.indexOf('app.js?v=' + Core.BUILD_STAMP) !== -1 && pageHtml.indexOf('styles.css?v=' + Core.BUILD_STAMP) !== -1 &&
-    Core.BUILD_STAMP === 'v87');
+    Core.BUILD_STAMP === 'v88');
+
+  /* v116 (numbers + live dashboard + master reset — the
+     Chairman's orders, 2026-12-01): the live counters, the
+     per-user presence/IP/last-active detail, and the
+     development master-reset wiring. */
+  const now116 = Date.now();
+  const profA116 = { biomId: 'TSGB1', name: 'First User', hand: 'right', version: 1, deleted: false, lastActiveTs: now116 - 60000, deviceLastSeenTs: now116 - 30000, deviceLastIp: '203.0.113.10' };
+  const profB116 = { biomId: 'TSGB2', name: 'Quiet User', hand: 'left', version: 3, deleted: false, lastActiveTs: now116 - 2 * 86400000, deviceLastSeenTs: now116 - 2 * 86400000, deviceLastIp: '203.0.113.11' };
+  const profGone116 = { biomId: 'TSGB3', name: 'Removed User', hand: 'right', version: 2, deleted: true, lastActiveTs: now116 - 1000, deviceLastSeenTs: now116 - 1000 };
+  const stats116 = Core.computeStats([], [profA116, profB116, profGone116]);
+  check('V116 STATS total accounts counts live profiles only (the removed one excluded)',
+    stats116.profiles === 2);
+  check('V116 STATS active counts only live profiles with contact inside 24h (not the 2-day-quiet one, not the removed one)',
+    stats116.activeUsers === 1, 'active=' + stats116.activeUsers);
+  const statsHtml116 = Core.renderStatsHtml(stats116);
+  check('V116 STATS the Active users card labels its window exactly (device contact in the last 24 hours)',
+    statsHtml116.indexOf('Active users') !== -1 && statsHtml116.indexOf('device contact in the last 24 hours') !== -1);
+  check('V116 PRESENCE a device contact 30 s ago is Online (90 s window)',
+    Core.presenceOf(profA116, now116).online === true && Core.presenceOf(profA116, now116).label === 'Online');
+  check('V116 PRESENCE a contact older than the window reads Last seen with the time',
+    Core.presenceOf(profB116, now116).online === false && Core.presenceOf(profB116, now116).label.indexOf('Last seen') === 0);
+  check('V116 PRESENCE a profile with no device clock states no contact recorded',
+    Core.presenceOf({ biomId: 'TSGB9' }, now116).label === 'No contact recorded');
+  check('V116 PRESENCE the window constant is 90 seconds', Core.ONLINE_WINDOW_MS === 90000);
+  const banksHtml116 = Core.renderBanksRowsHtml([profA116]);
+  check('V116 BANKS the row carries presence, the device IP and the last-active time',
+    banksHtml116.indexOf('data-presence-for="TSGB1"') !== -1 && banksHtml116.indexOf('203.0.113.10') !== -1 && banksHtml116.indexOf('Last active') !== -1);
+  const drawerHtml116 = Core.renderPersonControlHtml(profA116, []);
+  check('V116 DRAWER the Network card carries Presence + Last active and the device IP as latest seen',
+    drawerHtml116.indexOf('Presence') !== -1 && drawerHtml116.indexOf('Last active') !== -1 && drawerHtml116.indexOf('203.0.113.10') !== -1);
+  const resetArmedHtml = Core.renderMasterResetHtml({ adminKeyPresent: true, armed: true, busy: false, epoch: 2 });
+  check('V116 RESET the armed confirm copy states the propagation + the offline boundary + what survives',
+    resetArmedHtml.indexOf('next online open') !== -1 && resetArmedHtml.indexOf('stays offline') !== -1 &&
+    resetArmedHtml.indexOf('can never sync back') !== -1 && resetArmedHtml.indexOf('blocked-IP list') !== -1 &&
+    resetArmedHtml.indexOf('TSGB1') !== -1 && resetArmedHtml.indexOf('data-action="master-reset-confirm"') !== -1);
+  check('V116 RESET the unarmed control is labelled development and shows the current epoch',
+    Core.renderMasterResetHtml({ adminKeyPresent: true, armed: false, busy: false, epoch: 2 }).indexOf('Development only') !== -1 &&
+    Core.renderMasterResetHtml({ adminKeyPresent: true, armed: false, busy: false, epoch: 2 }).indexOf('Current reset epoch: <strong>2</strong>') !== -1);
+  check('V116 RESET without an admin key the control renders no actionable button',
+    Core.renderMasterResetHtml({ adminKeyPresent: false, armed: false, busy: false }).indexOf('data-action=') === -1);
+  const logHtml116 = Core.renderAdminLogHtml([{ id: 'adm-x', ts: now116, action: 'master-reset', biomId: '', actor: 'chairman', reason: 'development master reset', epoch: 1 }], {});
+  check('V116 LOG a master-reset entry badges as Master reset (never as an unblock)',
+    logHtml116.indexOf('Master reset') !== -1);
+  let resetCall = null;
+  await Core.masterReset('http://api.test', 'admin-key-116', function (url, opts) {
+    resetCall = { url: String(url), headers: opts.headers, body: JSON.parse(opts.body) };
+    return Promise.resolve({ ok: true, status: 200, json: function () { return Promise.resolve({ ok: true, resetEpoch: 1, wiped: { profiles: 2 } }); }, headers: { get: function () { return null; } } });
+  });
+  check('V116 RESET the call POSTs the explicit confirm to /api/admin/reset under the admin key',
+    !!resetCall && resetCall.url.indexOf('/api/admin/reset') !== -1 && resetCall.body.masterReset === true && resetCall.headers['x-admin-key'] === 'admin-key-116',
+    resetCall ? resetCall.url : 'no call');
+  check('V116 LIVE the dashboard polls at 5 s and the presence ticker is wired',
+    src.indexOf('refresh(true); }, 5000)') !== -1 && src.indexOf('function tickPresence()') !== -1 &&
+    src.indexOf("querySelectorAll('[data-presence-for]')") !== -1);
+  check('V116 LIVE index.html carries the master-reset Settings card and the 5 s live label',
+    pageHtml.indexOf('id="masterResetBody"') !== -1 && pageHtml.indexOf('Development — master reset') !== -1 &&
+    pageHtml.indexOf('auto-refresh 5s') !== -1);
 
   console.log('\n' + (fail === 0 ? 'ALL DASHBOARD TESTS PASSED (' + pass + ')' : fail + ' FAILURES, ' + pass + ' passed'));
   process.exit(fail === 0 ? 0 : 1);

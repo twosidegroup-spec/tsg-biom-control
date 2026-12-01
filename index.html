@@ -16,7 +16,7 @@
 <!-- TSG Biom Control dashboard v83 (Phase 2 rebuild) -->
 <title>TSG Biom Control — TwoSide Group</title>
 <meta name="description" content="Control dashboard for the TSG BIOM palm biometric system. Shows the scan records and palm banks your devices sync to your own TSG Biom API.">
-<link rel="stylesheet" href="styles.css?v=v87">
+<link rel="stylesheet" href="styles.css?v=v88">
 </head>
 <body>
 
@@ -43,7 +43,7 @@
         <span class="endpoint-chip" id="endpointChip" title="Connected API endpoint"></span>
         <label class="auto-toggle">
           <input type="checkbox" id="autoRefreshToggle">
-          <span>Auto-refresh 30s (on by default)</span>
+          <span>Live updates — auto-refresh 5s (on by default)</span>
         </label>
         <button type="button" class="btn btn-light" id="refreshBtn">Refresh</button>
         <button type="button" class="btn btn-ghost" id="lockBtn">Lock</button>
@@ -226,6 +226,14 @@
           is by code, never by person.
         </p>
         <div id="researchDeleteBody"></div>
+        <h4 class="settings-subhead">Development — master reset</h4>
+        <p class="muted">
+          For development and testing only. A master reset wipes the whole system —
+          every user, bank, scan and device — restarts account numbering at TSGB1,
+          and makes every device wipe itself on its next online open, so testing
+          starts completely fresh everywhere.
+        </p>
+        <div id="masterResetBody"></div>
       </div>
 
       <p><button type="button" class="btn btn-light" id="settingsBackBtn" hidden>Back to dashboard</button></p>
@@ -318,6 +326,9 @@
               <th scope="col"><button type="button" class="sort-btn" data-sort="neuralCount">AI templates</button></th>
               <th scope="col"><button type="button" class="sort-btn" data-sort="version">Version</button></th>
               <th scope="col"><button type="button" class="sort-btn" data-sort="status">Status</button></th>
+              <th scope="col">Presence</th>
+              <th scope="col">IP address</th>
+              <th scope="col">Last active</th>
             </tr>
           </thead>
           <tbody id="banksTableBody"></tbody>
@@ -385,7 +396,7 @@
   </section>
 
   <footer class="foot">
-    <p>TSG Biom Control &middot; Console build v87 &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
+    <p>TSG Biom Control &middot; Console build v88 &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
   </footer>
 
   </main>
@@ -410,6 +421,6 @@
   <a class="bottom-nav-link" href="#" id="bottomSettingsLink"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg><span>Settings</span></a>
 </nav>
 
-<script src="app.js?v=v87"></script>
+<script src="app.js?v=v88"></script>
 </body>
 </html>

@@ -452,6 +452,14 @@ section:first-of-type .section-title { margin-top: 6px; }
 }
 .badge::before { content: ""; flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .65; }
 .badge-verified { background: var(--green-bg); color: var(--green-tx); }
+/* v116: presence — a small dot + label in the banks table and
+   the person drawer's Network card. Online is the live green;
+   offline is muted and reads "Last seen …". */
+.presence { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-size: var(--type-caption); font-weight: 600; }
+.presence-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-soft); flex: none; }
+.presence-on { color: var(--green-tx); }
+.presence-on .presence-dot { background: var(--green-tx); }
+.presence-off { color: var(--ink-soft); }
 .badge-denied { background: var(--red-bg); color: var(--red-tx); }
 .badge-other { background: var(--grey-bg); color: var(--grey-tx); }
 
