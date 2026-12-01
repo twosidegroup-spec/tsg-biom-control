@@ -762,6 +762,87 @@ async function main() {
   check('V86 the dashboard carries no Install App surface (HTML or JS)',
     pageHtml.indexOf('Install App') === -1 && src.indexOf('beforeinstallprompt') === -1);
 
+  /* v87 (P5b, 2026-12-01): DEVICE UN-REVOKE. Overnight the API's
+     technical-tampering ladder auto-revoked the Chairman's laptop
+     credential (person NOT blocked). The API route exists —
+     POST /api/devices/revoke {deviceId, revoked:false}, gated by
+     the READ key, proven by the API's own server-trust suite —
+     but the console never called it, had no device control, did
+     not even NAME the revoked device in its admin log (count
+     only), and its copy claimed re-registration was the only
+     path back. These checks pin the whole console side. */
+  const devCalls = [];
+  const devFetch = function (url, opts) {
+    devCalls.push({ url: url, opts: opts });
+    return Promise.resolve({ status: 200, ok: true, json: function () { return Promise.resolve({ ok: true, deviceId: 'dev-8d3cc60b51d5ab5c', revoked: false }); } });
+  };
+  const unrev = await Core.deviceSetRevoked('https://api.test/', 'read-key-1', 'dev-8d3cc60b51d5ab5c', false, devFetch);
+  check('V87 UNREVOKE deviceSetRevoked POSTs {deviceId, revoked:false} to /api/devices/revoke',
+    devCalls.length === 1 && devCalls[0].url === 'https://api.test/api/devices/revoke' &&
+    devCalls[0].opts.method === 'POST' && JSON.parse(devCalls[0].opts.body).deviceId === 'dev-8d3cc60b51d5ab5c' &&
+    JSON.parse(devCalls[0].opts.body).revoked === false && unrev && unrev.revoked === false);
+  check('V87 UNREVOKE the call rides the READ key (that route is read-key gated, not admin-key)',
+    devCalls[0].opts.headers['x-read-key'] === 'read-key-1' && !devCalls[0].opts.headers['x-admin-key'] &&
+    devCalls[0].url.indexOf('read-key-1') === -1);
+  const devFetch403 = function () {
+    return Promise.resolve({ status: 403, ok: false, json: function () { return Promise.resolve({ error: 'device belongs to a blocked person', blocked: true, biomId: 'TSG-BIO-1' }); } });
+  };
+  let devErr = null;
+  try { await Core.deviceSetRevoked('https://api.test/', 'read-key-1', 'dev-x', false, devFetch403); } catch (e) { devErr = e; }
+  check('V87 UNREVOKE a blocked-person refusal surfaces with its body (never a silent failure)',
+    !!devErr && devErr.status === 403 && devErr.body && devErr.body.blocked === true);
+
+  const LOG87 = [
+    { id: 'adm-4b3fc4d5f69f5747', ts: 1764000000000, action: 'revoke-device', biomId: '', actor: 'system', reason: 'Auto-revoked (technical tampering)', revokedDeviceIds: ['dev-8d3cc60b51d5ab5c'] },
+    { id: 'adm-block1', ts: 1764000001000, action: 'block', biomId: 'TSG-BIO-9', actor: 'chairman', reason: 'test', revokedDeviceIds: ['dev-other'] }
+  ];
+  const logHtml87 = Core.renderAdminLogHtml(LOG87, { canControl: true });
+  check('V87 LOG a revoke-device entry NAMES the device (not just a count)',
+    logHtml87.indexOf('dev-8d3cc60b51d5ab5c') !== -1);
+  check('V87 LOG a revoke-device entry carries an Un-revoke button for THAT device, labelled device-only',
+    logHtml87.indexOf('data-action="device-unrevoke"') !== -1 && logHtml87.indexOf('data-device-id="dev-8d3cc60b51d5ab5c"') !== -1 &&
+    logHtml87.indexOf('device only') !== -1);
+  check('V87 LOG a person-block entry gets NO device un-revoke button (the two controls cannot be confused)',
+    logHtml87.indexOf('data-device-id="dev-other"') === -1);
+  const logDone87 = Core.renderAdminLogHtml(LOG87, { canControl: true, unrevokedIds: { 'dev-8d3cc60b51d5ab5c': true } });
+  check('V87 LOG a device un-revoked in this session shows as restored, button gone',
+    logDone87.indexOf('Restored in this session') !== -1 && logDone87.indexOf('data-device-id="dev-8d3cc60b51d5ab5c"') === -1);
+  const logNoCtl87 = Core.renderAdminLogHtml(LOG87, {});
+  check('V87 LOG without control rights the entry still names the device but renders no button',
+    logNoCtl87.indexOf('dev-8d3cc60b51d5ab5c') !== -1 && logNoCtl87.indexOf('device-unrevoke') === -1);
+
+  const prof87 = { biomId: 'TSG-BIO-2849', name: 'Chairman', hand: 'right', edccCount: 3, neuralCount: 3, enc: 'v1', version: 9, deleted: false, updatedTs: 1764000000000, ownerDeviceId: 'dev-8d3cc60b51d5ab5c', deviceKind: 'desktop', blocked: false };
+  const devHtml87 = Core.renderDeviceControlHtml(prof87, {});
+  check('V87 DEVICE the person drawer gains a Devices card naming the owner device and its class',
+    devHtml87.indexOf('dev-8d3cc60b51d5ab5c') !== -1 && devHtml87.indexOf('Desktop') !== -1);
+  check('V87 DEVICE the card offers Restore (un-revoke) AND Revoke, and states plainly it never blocks the person',
+    devHtml87.indexOf('data-action="device-unrevoke-arm"') !== -1 && devHtml87.indexOf('data-action="device-revoke-arm"') !== -1 &&
+    devHtml87.indexOf('never blocks the person') !== -1);
+  const blockHtml87 = Core.renderBlockActionHtml(Object.assign({}, prof87, { blocked: true, blockedBy: 'chairman', blockedTs: 1764000000000, blockedReason: 'x' }), { adminKeyPresent: true });
+  check('V87 COPY the blocked-person copy no longer claims re-registration is the only path back — it points at device restore',
+    blockHtml87.indexOf('re-registering a device is the path back') === -1 && blockHtml87.indexOf('Restore') !== -1);
+
+  /* v87: the v113 owner-visibility item, console side — scan
+     records already carry the app build that wrote them
+     (appVersion, stamped since v103); surface it. The per-device
+     registry stamp (x-app-version) is an API workstream and is
+     NOT depended on here. */
+  const cardHtml87 = Core.renderScanCardsHtml([{ id: 's9', ts: 1764000000000, deviceLabel: 'Laptop', kind: 'verify', profileName: 'Chairman', biomId: 'TSG-BIO-2849', hand: 'right', edccScore: 0.5, palmnetScore: 0.9, result: 'Verified', appVersion: 'v113' }]);
+  check('V87 BUILD a scan card states the app build that wrote the record',
+    cardHtml87.indexOf('App build') !== -1 && cardHtml87.indexOf('v113') !== -1);
+  check('V87 BUILD latestAppVersion reads the newest record for the person, null when none carry one',
+    Core.latestAppVersion(prof87, [{ biomId: 'TSG-BIO-2849', ts: 5, appVersion: 'v110' }, { biomId: 'TSG-BIO-2849', ts: 9, appVersion: 'v113' }, { biomId: 'TSG-BIO-2', ts: 99, appVersion: 'v999' }]) === 'v113' &&
+    Core.latestAppVersion(prof87, [{ biomId: 'TSG-BIO-2849', ts: 5 }]) === null);
+
+  /* v87: stale-shell guard — the console has no service worker,
+     but its asset URLs were unversioned, so an HTTP-cached
+     app.js could silently outlive a deploy (the app's v103
+     trap, lighter form). The HTML now loads versioned assets
+     and the stamp must match the one app.js carries. */
+  check('V87 SHELL index.html loads versioned assets matching the app.js build stamp',
+    pageHtml.indexOf('app.js?v=' + Core.BUILD_STAMP) !== -1 && pageHtml.indexOf('styles.css?v=' + Core.BUILD_STAMP) !== -1 &&
+    Core.BUILD_STAMP === 'v87');
+
   console.log('\n' + (fail === 0 ? 'ALL DASHBOARD TESTS PASSED (' + pass + ')' : fail + ' FAILURES, ' + pass + ' passed'));
   process.exit(fail === 0 ? 0 : 1);
 }

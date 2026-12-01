@@ -16,7 +16,7 @@
 <!-- TSG Biom Control dashboard v83 (Phase 2 rebuild) -->
 <title>TSG Biom Control — TwoSide Group</title>
 <meta name="description" content="Control dashboard for the TSG BIOM palm biometric system. Shows the scan records and palm banks your devices sync to your own TSG Biom API.">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="styles.css?v=v87">
 </head>
 <body>
 
@@ -203,7 +203,10 @@
           Every block and unblock is recorded on the server in an append-only log.
           Blocks by the system itself (auto-block) are marked as such, with the reason.
           Unblocking restores a person's sync and payments, but their devices stay
-          revoked — re-registering a device is the path back.
+          revoked. A revoked device — including one the system revoked on its own
+          under the tamper rules — is restored from its log entry below, or from
+          the person's drawer: restoring a device never unblocks a person, and
+          unblocking a person never restores a device.
         </p>
         <div id="adminLogBody"></div>
         <h4 class="settings-subhead">Blocked IP addresses</h4>
@@ -382,7 +385,7 @@
   </section>
 
   <footer class="foot">
-    <p>TSG Biom Control &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
+    <p>TSG Biom Control &middot; Console build v87 &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
   </footer>
 
   </main>
@@ -407,6 +410,6 @@
   <a class="bottom-nav-link" href="#" id="bottomSettingsLink"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg><span>Settings</span></a>
 </nav>
 
-<script src="app.js"></script>
+<script src="app.js?v=v87"></script>
 </body>
 </html>

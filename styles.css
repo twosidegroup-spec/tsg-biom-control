@@ -806,3 +806,10 @@ input,select,textarea{background:rgba(255,255,255,.62);border:1px solid var(--lg
     -webkit-backdrop-filter:var(--lg-blur);backdrop-filter:var(--lg-blur)}
   .last-updated{padding-bottom:0}
 }
+
+/* ================= v87 — DEVICE UN-REVOKE (P5b) =================
+   The admin log's per-device line: the device ID chip and its
+   Un-revoke button sit on their own line under the reason, clear
+   of the reason text; the button is compact inside a table cell. */
+.admin-device-line{margin-top:8px;line-height:1.5}
+.admin-device-line .btn{padding:4px 12px;font-size:.82rem;margin-left:8px}

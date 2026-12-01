@@ -52,6 +52,14 @@
 (function () {
   'use strict';
 
+  /* v87 (P5b, 2026-12-01): this console's own build stamp. The
+     console has no service worker, but index.html loads its
+     assets through versioned URLs carrying this stamp, so an
+     HTTP-cached copy of app.js cannot silently outlive a deploy
+     (the app's v103 stale-shell trap, lighter form). The test
+     suite pins the HTML URLs to this value — bump both together. */
+  var BUILD_STAMP = 'v87';
+
   var DEFAULT_ENDPOINT = 'https://tsg-biom-api.vercel.app';
   var LS_ENDPOINT = 'tsgBiomControl.endpoint';
   var LS_READ_KEY = 'tsgBiomControl.readKey';
@@ -392,6 +400,7 @@
       '<div><dt>Name</dt><dd>' + esc(p.name || '—') + '</dd></div>' +
       '<div><dt>Phone</dt><dd>' + esc(p.phone || '—') + '</dd></div>' +
       '<div><dt>Palm</dt><dd>' + esc(palmLine) + '</dd></div>' +
+      (latestAppVersion(p, scans) ? '<div><dt>App build (latest scan)</dt><dd>' + esc(latestAppVersion(p, scans)) + '</dd></div>' : '') +
       '</dl></article>';
     var mine = sortNewestFirst((scans || []).filter(function (s) { return !!s && !!s.biomId && s.biomId === p.biomId; }));
     html += '<article class="profile-card detail-card">' +
@@ -480,6 +489,7 @@
         '<div class="scan-card-row"><span class="k">Duration</span><span>' + durationHtml(s) + '</span></div>' +
         '<div class="scan-card-row"><span class="k">Time</span><span class="time">' + esc(full) + '</span></div>' +
         '<div class="scan-card-row"><span class="k">Device</span><span>' + esc(s.deviceLabel || '—') + '</span></div>' +
+        (s.appVersion ? '<div class="scan-card-row"><span class="k">App build</span><span>' + esc(s.appVersion) + '</span></div>' : '') +
         '</article>';
     });
     return out;
@@ -750,7 +760,7 @@
         (p.blockedReason ? '<div><dt>Reason</dt><dd>' + esc(p.blockedReason) + '</dd></div>' : '') +
         (Array.isArray(p.blockedIps) && p.blockedIps.length ? '<div><dt>Blocked IPs</dt><dd>' + esc(p.blockedIps.join(', ')) + '</dd></div>' : '') +
         '</dl>' +
-        '<p class="fineprint">While blocked, this person\'s sync writes and payments are refused, and the IP addresses their account has been seen on are blocked too — a new wallet cannot be registered from the same network. Unblocking restores sync and payments and lifts the IP block — but their devices stay revoked, and re-registering a device is the path back.</p>' +
+        '<p class="fineprint">While blocked, this person\'s sync writes and payments are refused, and the IP addresses their account has been seen on are blocked too — a new wallet cannot be registered from the same network. Unblocking restores sync and payments and lifts the IP block — but their devices stay revoked. Restore a device from the Devices card in this drawer, or from its entry in the admin log (Settings → Admin activity) — restoring a device never unblocks the person.</p>' +
         (ui.armed
           ? '<button type="button" class="btn btn-primary" data-action="unblock-confirm"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? 'Working…' : 'Confirm unblock') + '</button> ' +
             '<button type="button" class="btn btn-light" data-action="block-cancel"' + (ui.busy ? ' disabled' : '') + '>Cancel</button>'
@@ -768,7 +778,8 @@
       msg + '</article>';
   }
 
-  function renderAdminLogHtml(entries) {
+  function renderAdminLogHtml(entries, ui) {
+    ui = ui || {};
     if (!Array.isArray(entries) || !entries.length) {
       return '<p class="empty-note">No block or unblock has been recorded yet.</p>';
     }
@@ -801,12 +812,34 @@
       '<th scope="col">When (Dhaka)</th><th scope="col">Action</th><th scope="col">By</th><th scope="col">Biom ID</th><th scope="col">Reason</th><th scope="col">Devices revoked</th>' +
       '</tr></thead><tbody>' +
       entries.map(function (e) {
+        /* v87: a device-revocation entry NAMES its devices and —
+           when the viewer can act — carries the Un-revoke control
+           for each one. Before v87 the row showed only a COUNT,
+           so the Chairman could not even see which device the
+           system had revoked, let alone restore it. The control
+           is device only: it never unblocks a person, and a
+           person-block row never carries it. */
+        var deviceCell = '';
+        if (e.action === 'revoke-device' && Array.isArray(e.revokedDeviceIds)) {
+          deviceCell = e.revokedDeviceIds.map(function (id) {
+            var restored = !!(ui.unrevokedIds && ui.unrevokedIds[id]);
+            return '<div class="sub admin-device-line">Device: <span class="mono">' + esc(id) + '</span>' +
+              (restored
+                ? ' · <span class="badge badge-verified">Restored in this session</span>'
+                : (ui.canControl
+                  ? ' <button type="button" class="btn btn-light" data-action="device-unrevoke" data-device-id="' + esc(id) + '"' +
+                    (ui.busyDeviceId === id ? ' disabled' : '') + '>' + (ui.busyDeviceId === id ? 'Working…' : 'Un-revoke this device') + '</button>'
+                  : '')) +
+              '</div>';
+          }).join('') +
+          '<div class="sub">This entry is about a device only — the person was not blocked by it, and un-revoking never unblocks a person.</div>';
+        }
         return '<tr>' +
           '<td class="time">' + esc(fmtDhaka(e.ts)) + '</td>' +
           '<td>' + actionBadge(e) + '</td>' +
           '<td>' + esc(actorLabel(e)) + '</td>' +
           '<td>' + esc(e.biomId || '—') + '</td>' +
-          '<td>' + esc(e.reason || '—') + ipLine(e) + '</td>' +
+          '<td>' + esc(e.reason || '—') + ipLine(e) + deviceCell + '</td>' +
           '<td class="num">' + esc(Array.isArray(e.revokedDeviceIds) ? e.revokedDeviceIds.length : 0) + '</td>' +
           '</tr>';
       }).join('') +
@@ -1042,6 +1075,91 @@
     return adminFetch(endpoint, adminKey, '/api/admin/research-delete', { researchId: researchId }, fetchFn);
   }
 
+  /* v87: DEVICE revoke / un-revoke — POST /api/devices/revoke
+     {deviceId, revoked}. This route is gated by the READ key on
+     the API (not the admin key): it is the device-registry
+     blacklist switch, and the API itself refuses an un-revoke
+     (403, body.blocked) when the device belongs to a currently
+     BLOCKED person — unblocking a person stays an admin-key
+     action and is never smuggled through here. The response
+     body rides errors as err.body, like adminFetch. */
+  function deviceSetRevoked(endpoint, readKey, deviceId, revoked, fetchFn) {
+    var f = fetchFn || (typeof fetch !== 'undefined' ? fetch : null);
+    if (!f) return Promise.reject(apiError(0, 'fetch is not available'));
+    var base = String(endpoint || '').replace(/\/+$/, '');
+    return f(base + '/api/devices/revoke', {
+      method: 'POST',
+      headers: { 'x-read-key': readKey, 'Accept': 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: deviceId, revoked: revoked === true })
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (json) {
+        if (!res.ok) {
+          var e = apiError(res.status, (json && json.error) || ('HTTP ' + res.status));
+          e.body = json || {};
+          throw e;
+        }
+        return json;
+      });
+    });
+  }
+
+  /* v87: the Devices card in the person drawer. The profile
+     summary names the OWNER device; this card is where that
+     device is revoked or restored. It is deliberately a
+     separate card from Access control (Block / Unblock): the
+     two switches act on different things — a device switch
+     never blocks the person, and unblocking a person never
+     restores a device. ui = { armed: ''|'revoke'|'unrevoke',
+     busy, message, tone }. The summary does not carry the
+     device's live revoked flag (the API has no registry read
+     route), so both actions are offered and the API's answer
+     is reported as it comes back. */
+  function renderDeviceControlHtml(p, ui) {
+    if (!p || p.deleted === true || !p.ownerDeviceId) return '';
+    ui = ui || {};
+    var msg = ui.message
+      ? (ui.tone === 'err'
+        ? '<p class="form-error" role="alert">' + esc(ui.message) + '</p>'
+        : '<p class="ok-note" role="status">' + esc(ui.message) + '</p>')
+      : '';
+    var kind = p.deviceKind === 'phone' ? 'Phone' : p.deviceKind === 'tablet' ? 'Tablet' : p.deviceKind === 'desktop' ? 'Desktop' : 'Not reported';
+    var open = '<article class="profile-card detail-card"><h3>Devices</h3>' +
+      '<dl class="profile-meta">' +
+      '<div><dt>Owner device</dt><dd><span class="mono">' + esc(p.ownerDeviceId) + '</span></dd></div>' +
+      '<div><dt>Device class</dt><dd>' + esc(kind) + '</dd></div>' +
+      '</dl>' +
+      '<p class="fineprint">Revoking stops this one device from syncing or paying — it never blocks the person, and their other devices keep working. Restoring (un-revoke) lets a revoked device sign in and sync again — for example a laptop the system revoked automatically under the tamper rules. Restoring never unblocks a person: if this person is blocked, the API refuses the restore until they are unblocked above.</p>';
+    if (ui.armed === 'unrevoke') {
+      return open +
+        '<button type="button" class="btn btn-primary" data-action="device-unrevoke-confirm"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? 'Working…' : 'Confirm restore this device') + '</button> ' +
+        '<button type="button" class="btn btn-light" data-action="device-cancel"' + (ui.busy ? ' disabled' : '') + '>Cancel</button>' + msg + '</article>';
+    }
+    if (ui.armed === 'revoke') {
+      return open +
+        '<button type="button" class="btn btn-danger" data-action="device-revoke-confirm"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? 'Working…' : 'Confirm revoke this device') + '</button> ' +
+        '<button type="button" class="btn btn-light" data-action="device-cancel"' + (ui.busy ? ' disabled' : '') + '>Cancel</button>' + msg + '</article>';
+    }
+    return open +
+      '<button type="button" class="btn btn-light" data-action="device-unrevoke-arm"' + (ui.busy ? ' disabled' : '') + '>Restore this device (un-revoke)</button> ' +
+      '<button type="button" class="btn btn-danger" data-action="device-revoke-arm"' + (ui.busy ? ' disabled' : '') + '>Revoke this device</button>' + msg + '</article>';
+  }
+
+  /* v87 (v113 owner visibility, console side): the newest app
+     build that wrote a scan record for this person. Scan records
+     have carried appVersion since the app's v103 sync stamp, so
+     this reads data the console already holds. A per-DEVICE
+     registry stamp (the API's x-app-version workstream) is not
+     depended on; when it lands, this is where it would join. */
+  function latestAppVersion(p, scans) {
+    if (!p) return null;
+    var best = null, bestTs = -1;
+    (scans || []).forEach(function (s) {
+      if (!s || s.biomId !== p.biomId || !s.appVersion) return;
+      if ((s.ts || 0) >= bestTs) { bestTs = s.ts || 0; best = s.appVersion; }
+    });
+    return best;
+  }
+
   /* The research-delete control (Settings → Admin activity).
      ui = { adminKeyPresent, code, armed, busy, message, tone }.
      Two-step by design (Fraud Checking seat): typing a code and
@@ -1190,6 +1308,10 @@
     adminBlockedIps: adminBlockedIps,
     adminResearchDelete: adminResearchDelete,
     renderResearchDeleteHtml: renderResearchDeleteHtml,
+    deviceSetRevoked: deviceSetRevoked,
+    renderDeviceControlHtml: renderDeviceControlHtml,
+    latestAppVersion: latestAppVersion,
+    BUILD_STAMP: BUILD_STAMP,
     fetchJson: fetchJson,
     loadAll: loadAll,
     loadSections: loadSections,
@@ -1225,6 +1347,13 @@
      is refused, so the destructive POST can only ever target the
      exact code the Chairman read back in the confirm step. */
   var researchUi = { armed: false, armedCode: '', busy: false, message: '', tone: '' };
+  /* v87: device un-revoke state. The admin log is append-only —
+     a successful restore does not rewrite the revocation entry,
+     so the devices restored during THIS session are remembered
+     here and the entry renders as restored. The drawer's own
+     device card keeps its separate two-step state. */
+  var logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
+  var drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
 
   function $(id) { return document.getElementById(id); }
 
@@ -1656,6 +1785,9 @@
   function disconnect() {
     sessionCreds = null;
     researchUi = { armed: false, armedCode: '', busy: false, message: '', tone: '' };
+    logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
+    drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
+    adminLogEntries = [];
     clearStored();
     state.scans = [];
     state.profiles = [];
@@ -1695,7 +1827,8 @@
     }
     Core.adminLog(sessionCreds.endpoint, sessionCreds.adminKey)
       .then(function (entries) {
-        els.adminLogBody.innerHTML = Core.renderAdminLogHtml(entries);
+        adminLogEntries = entries;
+        renderAdminLog();
       })
       .catch(function (err) {
         if (err && err.status === 503) {
@@ -1705,6 +1838,59 @@
         } else {
           els.adminLogBody.innerHTML = '<p class="empty-note">Could not load the admin log. Check your connection and try Refresh log.</p>';
         }
+      });
+  }
+
+  /* v87: the admin log's device un-revoke control. The entries
+     are kept so a restore can re-render in place; the restore
+     itself goes through the READ key (the route's own gate) and
+     the API's answer decides the message — including its 403
+     when the device belongs to a blocked person. */
+  var adminLogEntries = [];
+  function renderAdminLog() {
+    if (!els.adminLogBody) return;
+    var msg = logDeviceUi.message
+      ? (logDeviceUi.tone === 'err'
+        ? '<p class="form-error" role="alert">' + Core.esc(logDeviceUi.message) + '</p>'
+        : '<p class="ok-note" role="status">' + Core.esc(logDeviceUi.message) + '</p>')
+      : '';
+    els.adminLogBody.innerHTML = msg + Core.renderAdminLogHtml(adminLogEntries, {
+      canControl: !!sessionCreds,
+      busyDeviceId: logDeviceUi.busyDeviceId,
+      unrevokedIds: logDeviceUi.unrevokedIds
+    });
+  }
+
+  function runLogDeviceUnrevoke(deviceId) {
+    if (!sessionCreds || !deviceId || logDeviceUi.busyDeviceId) return;
+    logDeviceUi.busyDeviceId = deviceId;
+    logDeviceUi.message = '';
+    renderAdminLog();
+    Core.deviceSetRevoked(sessionCreds.endpoint, sessionCreds.readKey, deviceId, false)
+      .then(function (res) {
+        logDeviceUi.busyDeviceId = '';
+        logDeviceUi.tone = 'ok';
+        logDeviceUi.unrevokedIds[deviceId] = true;
+        logDeviceUi.message = res && res.revoked === false
+          ? 'Device ' + deviceId + ' restored. It can sign in and sync again from its next request.'
+          : 'The API answered without confirming the restore for ' + deviceId + ' — refresh the log and check before relying on it.';
+        renderAdminLog();
+      })
+      .catch(function (err) {
+        logDeviceUi.busyDeviceId = '';
+        logDeviceUi.tone = 'err';
+        if (err && err.body && err.body.blocked) {
+          logDeviceUi.message = 'The API refused: this device belongs to a blocked person (' + (err.body.biomId || 'unknown') + '). Unblock the person first — restoring a device never unblocks anyone.';
+        } else if (err && err.status === 404) {
+          logDeviceUi.message = 'The API has no device with that ID in its registry — it may already have been removed.';
+        } else if (err && err.status === 401) {
+          logDeviceUi.message = 'The read key was refused by the API. Check the read key in Connection above.';
+        } else if (err && err.body && err.body.error) {
+          logDeviceUi.message = 'The API refused: ' + err.body.error + '.';
+        } else {
+          logDeviceUi.message = 'Could not reach the API. Check your connection and try again.';
+        }
+        renderAdminLog();
       });
   }
 
@@ -1758,6 +1944,9 @@
   function lock() {
     sessionCreds = null;
     researchUi = { armed: false, armedCode: '', busy: false, message: '', tone: '' };
+    logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
+    drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
+    adminLogEntries = [];
     state.scans = [];
     state.profiles = [];
     clearRendered();
@@ -1812,6 +2001,14 @@
     }
     if (els.adminLogRefreshBtn) {
       els.adminLogRefreshBtn.addEventListener('click', loadAdminLog);
+    }
+    /* v87: un-revoke buttons inside admin-log device entries. */
+    if (els.adminLogBody) {
+      els.adminLogBody.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-action="device-unrevoke"]') : null;
+        if (!btn) return;
+        runLogDeviceUnrevoke(btn.getAttribute('data-device-id') || '');
+      });
     }
     /* v82: research-delete delegation — arm / confirm / cancel.
        Arm requires a non-empty code; confirm fires the POST only
@@ -1887,8 +2084,61 @@
       }
       els.bankDrawerBody.innerHTML = Core.renderBankDetailHtml(profile, state.scans) +
         Core.renderPersonControlHtml(profile, state.scans) +
-        '<div id="blockActionSlot">' + blockActionHtml(profile) + '</div>';
+        '<div id="blockActionSlot">' + blockActionHtml(profile) + '</div>' +
+        '<div id="deviceActionSlot">' + deviceActionHtml(profile) + '</div>';
       els.bankDrawer.hidden = false;
+    }
+
+    /* v87: the drawer's Devices card (owner device revoke /
+       restore) — separate state and slot from Block / Unblock. */
+    function deviceActionHtml(profile) {
+      if (drawerDeviceUi.biomId !== profile.biomId) {
+        drawerDeviceUi = { biomId: profile.biomId, armed: '', busy: false, message: '', tone: '' };
+      }
+      return Core.renderDeviceControlHtml(profile, {
+        armed: drawerDeviceUi.armed, busy: drawerDeviceUi.busy,
+        message: drawerDeviceUi.message, tone: drawerDeviceUi.tone
+      });
+    }
+
+    function rerenderDeviceAction(profile) {
+      var slot = document.getElementById('deviceActionSlot');
+      if (slot) slot.innerHTML = deviceActionHtml(profile);
+    }
+
+    function runDeviceAction(profile, revoked) {
+      if (!sessionCreds || drawerDeviceUi.busy || !profile.ownerDeviceId) return;
+      drawerDeviceUi.busy = true;
+      drawerDeviceUi.message = '';
+      rerenderDeviceAction(profile);
+      Core.deviceSetRevoked(sessionCreds.endpoint, sessionCreds.readKey, profile.ownerDeviceId, revoked)
+        .then(function (res) {
+          drawerDeviceUi.busy = false;
+          drawerDeviceUi.armed = '';
+          drawerDeviceUi.tone = 'ok';
+          drawerDeviceUi.message = res && res.revoked === true
+            ? 'Device revoked. It is refused from its next request; the person is not blocked.'
+            : res && res.revoked === false
+              ? 'Device restored. It can sign in and sync again from its next request.'
+              : 'The API answered without confirming the change — refresh before relying on it.';
+          rerenderDeviceAction(profile);
+        })
+        .catch(function (err) {
+          drawerDeviceUi.busy = false;
+          drawerDeviceUi.tone = 'err';
+          if (err && err.body && err.body.blocked) {
+            drawerDeviceUi.message = 'The API refused: this device belongs to a blocked person. Unblock the person first (Access control above) — restoring a device never unblocks anyone.';
+          } else if (err && err.status === 404) {
+            drawerDeviceUi.message = 'The API has no device with that ID in its registry.';
+          } else if (err && err.status === 401) {
+            drawerDeviceUi.message = 'The read key was refused by the API. Check the read key in Settings → Connection.';
+          } else if (err && err.body && err.body.error) {
+            drawerDeviceUi.message = 'The API refused: ' + err.body.error + '.';
+          } else {
+            drawerDeviceUi.message = 'Could not reach the API. Check your connection and try again.';
+          }
+          rerenderDeviceAction(profile);
+        });
     }
 
     function blockActionHtml(profile) {
@@ -1947,7 +2197,7 @@
           profile.blocked = false;
           profile.blockedTs = null;
           profile.blockedReason = null;
-          drawerUi.message = 'Unblocked. Sync and payments work again — the person\'s devices stay revoked, so they re-register a device to come back.';
+          drawerUi.message = 'Unblocked. Sync and payments work again — the person\'s devices stay revoked; restore the ones you trust from the Devices card below or the admin log.';
         }
         /* v78 (Seat 2 S4): the action applied but its audit-log
            write failed — say so in the same breath, never let a
@@ -1988,6 +2238,19 @@
           runAdminAction(profile, 'block');
         } else if (action === 'unblock-confirm') {
           runAdminAction(profile, 'unblock');
+        } else if (action === 'device-unrevoke-arm') {
+          drawerDeviceUi.armed = 'unrevoke'; drawerDeviceUi.message = '';
+          rerenderDeviceAction(profile);
+        } else if (action === 'device-revoke-arm') {
+          drawerDeviceUi.armed = 'revoke'; drawerDeviceUi.message = '';
+          rerenderDeviceAction(profile);
+        } else if (action === 'device-cancel') {
+          drawerDeviceUi.armed = ''; drawerDeviceUi.message = '';
+          rerenderDeviceAction(profile);
+        } else if (action === 'device-unrevoke-confirm') {
+          runDeviceAction(profile, false);
+        } else if (action === 'device-revoke-confirm') {
+          runDeviceAction(profile, true);
         }
       });
     }
