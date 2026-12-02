@@ -58,7 +58,7 @@
      HTTP-cached copy of app.js cannot silently outlive a deploy
      (the app's v103 stale-shell trap, lighter form). The test
      suite pins the HTML URLs to this value — bump both together. */
-  var BUILD_STAMP = 'v88';
+  var BUILD_STAMP = 'v89';
 
   var DEFAULT_ENDPOINT = 'https://tsg-biom-api.vercel.app';
   var LS_ENDPOINT = 'tsgBiomControl.endpoint';
@@ -161,7 +161,7 @@
 
   /* ---------------- stats ---------------- */
 
-  function computeStats(scans, profiles, research) {
+  function computeStats(scans, profiles, research, adminLog) {
     var verified = 0, denied = 0, last = null;
     scans.forEach(function (s) {
       var c = classifyResult(s.result);
@@ -196,7 +196,12 @@
       lastScanTs: last,
       /* v81: the research-frame count (simulation mode), when
          the API reported it; null keeps the card hidden. */
-      research: research || null
+      research: research || null,
+      /* v118: duress alerts, counted from the admin-log entries
+         already loaded (the log loads with the admin key from
+         Settings; until then — or when there are none — the
+         count is an honest 0). */
+      duressAlerts: (Array.isArray(adminLog) ? adminLog : []).filter(function (e) { return e && e.action === 'duress-alert'; }).length
     };
   }
 
@@ -246,6 +251,11 @@
       card('Total scans', stats.totalScans, 'records synced · ' + (stats.scansLast24h || 0) + ' in the last 24h') +
       card('Verified', stats.verified, 'accepted scans · ' + pct(stats.verified), false, 'ok') +
       card('Last scan', stats.lastScanTs === null ? '—' : fmtDhaka(stats.lastScanTs), 'Asia/Dhaka', true) +
+      /* v118: duress alerts — a verified money-auth scan made
+         with the person's safety (duress) palm. The count comes
+         from the admin log already loaded; the card is always
+         present so a real alert is never a surprise addition. */
+      card('Duress alerts', stats.duressAlerts || 0, (stats.duressAlerts || 0) ? 'safety-palm payments held — see Admin Log' : 'no duress alerts recorded', false, (stats.duressAlerts || 0) > 0 ? 'bad' : '') +
       /* v81: simulation/research mode — frames received for the
          detector research store, counted by the API's read-key
          research route. Shown only when the API reported it. */
@@ -847,6 +857,16 @@
          never fall through to the default badge and read as
          an unblock. */
       if (e.action === 'master-reset') return '<span class="badge badge-denied">Master reset</span>';
+      /* v118: the security round's actions each get their own
+         badge — above all the duress alert, which must stand
+         out in the log at a glance and never fall through to
+         the default Unblock badge. */
+      if (e.action === 'duress-alert') return '<span class="badge badge-denied">Duress alert</span>';
+      if (e.action === 'device-claim') return '<span class="badge badge-other">Device claim</span>';
+      if (e.action === 'recovery-grant') return '<span class="badge badge-verified">Recovery grant</span>';
+      if (e.action === 'recovery-revoke') return '<span class="badge badge-denied">Recovery revoke</span>';
+      if (e.action === 'recovery-reenrol') return '<span class="badge badge-verified">Recovery re-enrol</span>';
+      if (e.action === 'payment-cancel') return '<span class="badge badge-other">Payment cancel</span>';
       if (e.action === 'revoke-device') return '<span class="badge badge-denied">Device revoked</span>';
       if (e.action === 'block') return e.actor === 'system'
         ? '<span class="badge badge-denied">Auto-block</span>'
@@ -854,7 +874,11 @@
       return '<span class="badge badge-verified">Unblock</span>';
     }
     function actorLabel(e) {
-      return e.actor === 'system' ? 'System (auto)' : 'Chairman';
+      if (e.actor === 'system') return 'System (auto)';
+      /* v118: device-actor entries (a device claim, a recovery
+         re-enrolment) name the device as the actor. */
+      if (e.actor === 'device') return 'Device';
+      return 'Chairman';
     }
     function ipLine(e) {
       var parts = [];
@@ -925,6 +949,137 @@
       '</tbody></table></div>';
   }
 
+  /* ---------------- v118: held payments + device recovery ---------------- */
+
+  /* A short human age for a timestamp ("just now", "12 min ago",
+     "3 h ago", "2 d ago") — display only; the exact received
+     time rides beside it, so nothing is estimated or hidden. */
+  function fmtAge(ts, now) {
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) return '';
+    var t = typeof now === 'number' ? now : Date.now();
+    var d = t - ts;
+    if (d < 0) return '';
+    if (d < 60000) return 'just now';
+    if (d < 3600000) return Math.floor(d / 60000) + ' min ago';
+    if (d < 86400000) return Math.floor(d / 3600000) + ' h ago';
+    return Math.floor(d / 86400000) + ' d ago';
+  }
+
+  /* v118: the Held payments section. Reads the demoPayments
+     array the full summary response carries (payment views —
+     the API has already resolved the EFFECTIVE state, so an
+     amount-held payment past its release time arrives here as
+     'settled' and is shown as such). This is the owner console:
+     a duress-held payment is labelled duress plainly — this is
+     the one surface where the word appears. A Cancel button
+     rides ONLY on effectively-held rows; cancelling goes
+     through POST /api/admin/payments-cancel (admin key) and
+     the wiring reloads the sections afterwards. ui =
+     { adminKeyPresent, busyId, message, tone, now }. */
+  function paymentStateBadge(pay) {
+    if (pay.state === 'held') {
+      return pay.heldReason === 'duress'
+        ? '<span class="badge badge-denied">Held — duress</span>'
+        : '<span class="badge badge-other">Held — amount</span>';
+    }
+    if (pay.state === 'cancelled') return '<span class="badge badge-other">Cancelled</span>';
+    return '<span class="badge badge-verified">Settled</span>';
+  }
+
+  function renderHeldPaymentsHtml(payments, profiles, ui) {
+    ui = ui || {};
+    var msg = ui.message
+      ? (ui.tone === 'err'
+        ? '<p class="form-error" role="alert">' + esc(ui.message) + '</p>'
+        : '<p class="ok-note" role="status">' + esc(ui.message) + '</p>')
+      : '';
+    if (!Array.isArray(payments) || !payments.length) {
+      return '<p class="empty-note">No payments yet — when someone pays with Biom Pay, the payment shows here as soon as their device syncs it.</p>' + msg;
+    }
+    var names = {};
+    (profiles || []).forEach(function (p) { if (p && p.biomId) names[p.biomId] = p.name || ''; });
+    var noKeyNote = ui.adminKeyPresent
+      ? ''
+      : '<p class="fineprint">Cancelling a held payment needs the <strong>admin key</strong> — add it in Settings → Connection to enable the Cancel buttons.</p>';
+    return '<div class="table-scroll"><table class="scans-table"><thead><tr>' +
+      '<th scope="col">Person</th><th scope="col">Amount</th><th scope="col">Store</th><th scope="col">State</th><th scope="col">Release</th><th scope="col">Received (Dhaka)</th><th scope="col"></th>' +
+      '</tr></thead><tbody>' +
+      payments.map(function (pay) {
+        var personCell = '<span class="profile-name">' + esc(names[pay.biomId] || '—') + '</span>' +
+          (pay.biomId ? '<span class="profile-id">' + esc(pay.biomId) + '</span>' : '');
+        var releaseCell = pay.state === 'held' && pay.heldReason === 'amount' && typeof pay.releaseAt === 'number'
+          ? esc(fmtDhaka(pay.releaseAt))
+          : pay.state === 'held' && pay.heldReason === 'duress'
+            ? 'Held until cancelled'
+            : '—';
+        var receivedTs = typeof pay.receivedTs === 'number' ? pay.receivedTs : pay.ts;
+        var age = fmtAge(receivedTs, ui.now);
+        var receivedCell = esc(fmtDhaka(receivedTs)) + (age ? '<div class="sub">' + esc(age) + '</div>' : '');
+        var cancelCell = pay.state === 'held' && ui.adminKeyPresent
+          ? '<button type="button" class="btn btn-light" data-action="payment-cancel" data-payment-id="' + esc(pay.id || '') + '"' +
+            (ui.busyId === pay.id ? ' disabled' : '') + '>' + (ui.busyId === pay.id ? 'Working…' : 'Cancel payment') + '</button>'
+          : '';
+        return '<tr>' +
+          '<td>' + personCell + '</td>' +
+          '<td class="num">' + esc(fmtMoney(pay.amount)) + '</td>' +
+          '<td>' + esc(pay.store || '—') + '</td>' +
+          '<td>' + paymentStateBadge(pay) + '</td>' +
+          '<td class="time">' + releaseCell + '</td>' +
+          '<td class="time">' + receivedCell + '</td>' +
+          '<td>' + cancelCell + '</td>' +
+          '</tr>';
+      }).join('') +
+      '</tbody></table></div>' + noKeyNote + msg;
+  }
+
+  /* v118: the person drawer's Device recovery card. Shows the
+     owner device, the authorised devices (deviceIds — devices
+     that claimed this account with a verified palm scan), and
+     the recovery grant state, with the Grant / Revoke controls
+     (POST /api/admin/recovery, admin key). The copy states the
+     contract plainly. ui = { adminKeyPresent, busy, message,
+     tone, now }. A tombstone renders nothing, like the other
+     drawer cards. */
+  function renderRecoveryControlHtml(p, ui) {
+    if (!p || p.deleted === true) return '';
+    ui = ui || {};
+    var msg = ui.message
+      ? (ui.tone === 'err'
+        ? '<p class="form-error" role="alert">' + esc(ui.message) + '</p>'
+        : '<p class="ok-note" role="status">' + esc(ui.message) + '</p>')
+      : '';
+    var now = typeof ui.now === 'number' ? ui.now : Date.now();
+    var grant = p.recoveryGrant && typeof p.recoveryGrant.expiresTs === 'number' ? p.recoveryGrant : null;
+    var grantActive = !!grant && grant.expiresTs > now;
+    var grantLine = grantActive
+      ? 'Active until ' + fmtDhaka(grant.expiresTs)
+      : grant
+        ? 'None (the last grant expired ' + fmtDhaka(grant.expiresTs) + ')'
+        : 'None';
+    var devices = Array.isArray(p.deviceIds) ? p.deviceIds : [];
+    var devicesLine = devices.length
+      ? devices.map(function (id) { return '<span class="mono">' + esc(id) + '</span>'; }).join('<br>')
+      : 'None';
+    var open = '<article class="profile-card detail-card"><h3>Device recovery</h3>' +
+      '<dl class="profile-meta">' +
+      '<div><dt>Owner device</dt><dd>' + (p.ownerDeviceId ? '<span class="mono">' + esc(p.ownerDeviceId) + '</span>' : '—') + '</dd></div>' +
+      '<div><dt>Authorised devices</dt><dd>' + devicesLine + '</dd></div>' +
+      '<div><dt>Recovery grant</dt><dd>' + esc(grantLine) + '</dd></div>' +
+      '</dl>' +
+      '<p class="fineprint">A recovery grant lets this account be re-enrolled on a new device within 24 hours. The palm bank is re-captured on the new device; the account number and the money mirrors stay. A grant is used up (consumed) the moment a re-enrolment lands, and granting again replaces the current grant.</p>';
+    if (!ui.adminKeyPresent) {
+      return open +
+        '<p class="fineprint">Recovery grants are not set up on this browser yet. Add the <strong>admin key</strong> in Settings → Connection to enable them — grants are protected by the admin key, not the read key.</p>' +
+        '<button type="button" class="btn btn-light" data-action="open-settings">Open Settings</button>' + msg + '</article>';
+    }
+    return open +
+      '<button type="button" class="btn btn-primary" data-action="recovery-grant"' + (ui.busy ? ' disabled' : '') + '>' + (ui.busy ? 'Working…' : (grantActive ? 'Grant recovery again' : 'Grant recovery')) + '</button>' +
+      (grantActive
+        ? ' <button type="button" class="btn btn-light" data-action="recovery-revoke"' + (ui.busy ? ' disabled' : '') + '>Revoke grant</button>'
+        : '') +
+      msg + '</article>';
+  }
+
   /* ---------------- API ---------------- */
 
   function apiError(status, message) {
@@ -977,17 +1132,24 @@
       });
     }
     var epochSeen = null;
+    var paymentsSeen = null;
     return Promise.all([
       settle(fetchJson(endpoint, readKey, '/api/scans', fetchFn).then(function (j) { return Array.isArray(j.scans) ? j.scans : []; }), 'scans'),
       settle(fetchJson(endpoint, readKey, '/api/profiles?summary=1', fetchFn).then(function (j) {
         /* v116: the summary body's reset epoch rides along
            (the Settings reset card shows the current epoch). */
         if (typeof j.resetEpoch === 'number') epochSeen = j.resetEpoch;
+        /* v118: the full summary body also carries the demo
+           payments (payment views) for the Held payments
+           section; an older API without the field leaves
+           paymentsSeen null and the section keeps its data. */
+        if (Array.isArray(j.demoPayments)) paymentsSeen = j.demoPayments;
         return Array.isArray(j.profiles) ? j.profiles : [];
       }), 'profiles')
     ]).then(function (r) {
       var out = { scans: r[0], profiles: r[1] };
       if (epochSeen !== null && out.profiles.ok) out.profiles.resetEpoch = epochSeen;
+      if (paymentsSeen !== null && out.profiles.ok) out.profiles.demoPayments = paymentsSeen;
       return out;
     });
   }
@@ -1306,6 +1468,22 @@
     return adminFetch(endpoint, adminKey, '/api/admin/reset', { masterReset: true }, fetchFn);
   }
 
+  /* v118: the recovery grant switch (drawer → Device recovery
+     card): POST /api/admin/recovery { biomId, action } with the
+     admin key. Grant answers { ok, biomId, recoveryGrant };
+     revoke clears the grant server-side. */
+  function adminRecovery(endpoint, adminKey, biomId, action, fetchFn) {
+    return adminFetch(endpoint, adminKey, '/api/admin/recovery', { biomId: biomId, action: action }, fetchFn);
+  }
+
+  /* v118: the Chairman's cancel for a held demo payment:
+     POST /api/admin/payments-cancel { id } with the admin key.
+     The API applies the same transition as the customer's own
+     cancel, with cancelledBy 'chairman' and an admin-log entry. */
+  function adminPaymentsCancel(endpoint, adminKey, id, fetchFn) {
+    return adminFetch(endpoint, adminKey, '/api/admin/payments-cancel', { id: id }, fetchFn);
+  }
+
   /* ---------------- credential seal (v63) -----------------------
      AES-GCM-256 under a PBKDF2-SHA-256 key derived from the
      dashboard password (600,000 iterations, random 16-byte salt,
@@ -1431,6 +1609,12 @@
     presenceHtml: presenceHtml,
     renderMasterResetHtml: renderMasterResetHtml,
     masterReset: masterReset,
+    /* v118: held payments + device recovery. */
+    fmtAge: fmtAge,
+    renderHeldPaymentsHtml: renderHeldPaymentsHtml,
+    renderRecoveryControlHtml: renderRecoveryControlHtml,
+    adminRecovery: adminRecovery,
+    adminPaymentsCancel: adminPaymentsCancel,
     deviceSetRevoked: deviceSetRevoked,
     renderDeviceControlHtml: renderDeviceControlHtml,
     latestAppVersion: latestAppVersion,
@@ -1456,7 +1640,7 @@
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
   var els = {};
-  var state = { scans: [], profiles: [], research: null, researchState: { status: 'loading' }, sectionErrors: { scans: null, profiles: null }, lastUpdatedTs: null, bankPage: 0, scanPage: 0, bankQueryKey: '', scanQueryKey: '', loading: false, timer: null, presenceTimer: null, resetEpoch: null, bankSort: { key: 'name', dir: 1 }, displayedProfiles: [] };
+  var state = { scans: [], profiles: [], demoPayments: [], research: null, researchState: { status: 'loading' }, sectionErrors: { scans: null, profiles: null }, lastUpdatedTs: null, bankPage: 0, scanPage: 0, bankQueryKey: '', scanQueryKey: '', loading: false, timer: null, presenceTimer: null, resetEpoch: null, bankSort: { key: 'name', dir: 1 }, displayedProfiles: [] };
   /* v63: the unsealed credentials live ONLY in this variable —
      memory, never storage. Locked means null, and refresh()
      does nothing while locked, so no API call can happen
@@ -1480,6 +1664,10 @@
      device card keeps its separate two-step state. */
   var logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
   var drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
+  /* v118: the drawer's Device recovery card state and the Held
+     payments section's cancel state (same transient pattern). */
+  var drawerRecoveryUi = { biomId: '', busy: false, message: '', tone: '' };
+  var paymentsUi = { busyId: '', message: '', tone: '' };
 
   function $(id) { return document.getElementById(id); }
 
@@ -1670,8 +1858,18 @@
   }
 
   function renderAll() {
-    var stats = Core.computeStats(state.scans, state.profiles, state.research);
+    var stats = Core.computeStats(state.scans, state.profiles, state.research, adminLogEntries);
     els.statsGrid.innerHTML = Core.renderStatsHtml(stats);
+
+    /* v118: the Held payments section renders from the summary
+       body's demoPayments (state.demoPayments), names resolved
+       against the loaded profiles. */
+    if (els.heldPaymentsBody) {
+      els.heldPaymentsBody.innerHTML = Core.renderHeldPaymentsHtml(state.demoPayments, state.profiles, {
+        adminKeyPresent: !!(sessionCreds && sessionCreds.adminKey),
+        busyId: paymentsUi.busyId, message: paymentsUi.message, tone: paymentsUi.tone
+      });
+    }
 
     els.profilesEmpty.hidden = state.profiles.length !== 0 || !!state.sectionErrors.profiles;
 
@@ -1787,7 +1985,10 @@
        heartbeat moving a user's last-active time or IP is a
        real change the live view must show, not a no-op tick. */
     var p = state.profiles.map(function (x) { return [x.biomId || '', x.version || 0, x.blocked ? 1 : 0, x.deleted ? 1 : 0, x.lastActiveTs || 0, x.deviceLastSeenTs || 0, x.deviceLastIp || ''].join(':'); }).join('|');
-    return s.length + '/' + p.length + '/' + (state.resetEpoch || 0) + '/' + s + '/' + p;
+    /* v118: a payment landing, settling or being cancelled is
+       a real change the live view must show on the next tick. */
+    var pay = state.demoPayments.map(function (x) { return [x.id || '', x.state || '', x.version || 0].join(':'); }).join('|');
+    return s.length + '/' + p.length + '/' + (state.resetEpoch || 0) + '/' + s + '/' + p + '/' + pay;
   }
   function refresh(silent) {
     var creds = sessionCreds;
@@ -1825,7 +2026,7 @@
         var failed = [];
         if (res.scans.ok) { state.scans = res.scans.scans; state.sectionErrors.scans = null; }
         else { state.sectionErrors.scans = res.scans.error; failed.push(res.scans.error); }
-        if (res.profiles.ok) { state.profiles = res.profiles.profiles; state.sectionErrors.profiles = null; if (typeof res.profiles.resetEpoch === 'number') state.resetEpoch = res.profiles.resetEpoch; }
+        if (res.profiles.ok) { state.profiles = res.profiles.profiles; state.sectionErrors.profiles = null; if (typeof res.profiles.resetEpoch === 'number') state.resetEpoch = res.profiles.resetEpoch; if (Array.isArray(res.profiles.demoPayments)) state.demoPayments = res.profiles.demoPayments; }
         else { state.sectionErrors.profiles = res.profiles.error; failed.push(res.profiles.error); }
         if (failed.length < 2) {
           state.lastUpdatedTs = Date.now();
@@ -1864,7 +2065,7 @@
     var path = section === 'profiles' ? '/api/profiles?summary=1' : '/api/scans';
     return Core.fetchJson(creds.endpoint, creds.readKey, path)
       .then(function (j) {
-        if (section === 'profiles') { state.profiles = Array.isArray(j.profiles) ? j.profiles : []; state.sectionErrors.profiles = null; }
+        if (section === 'profiles') { state.profiles = Array.isArray(j.profiles) ? j.profiles : []; state.sectionErrors.profiles = null; if (Array.isArray(j.demoPayments)) state.demoPayments = j.demoPayments; }
         else { state.scans = Array.isArray(j.scans) ? j.scans : []; state.sectionErrors.scans = null; }
         state.lastUpdatedTs = Date.now();
         stampFreshness();
@@ -1990,6 +2191,9 @@
       .then(function (entries) {
         adminLogEntries = entries;
         renderAdminLog();
+        /* v118: the Duress alerts stat counts from these
+           entries — refresh the stats strip now they exist. */
+        renderAll();
       })
       .catch(function (err) {
         if (err && err.status === 503) {
@@ -2153,9 +2357,12 @@
     masterUi = { armed: false, busy: false, message: '', tone: '' };
     logDeviceUi = { busyDeviceId: '', unrevokedIds: {}, message: '', tone: '' };
     drawerDeviceUi = { biomId: '', armed: '', busy: false, message: '', tone: '' };
+    drawerRecoveryUi = { biomId: '', busy: false, message: '', tone: '' };
+    paymentsUi = { busyId: '', message: '', tone: '' };
     adminLogEntries = [];
     state.scans = [];
     state.profiles = [];
+    state.demoPayments = [];
     clearRendered();
     /* v78 (Seat 1): locking clears the Settings form too — a
        password typed there for a save must not sit in the
@@ -2180,7 +2387,7 @@
      'kindFilter', 'resultFilter', 'searchInput', 'scanCountLine', 'scansBody',
      'scansEmpty', 'refreshBtn', 'disconnectBtn', 'lockBtn', 'autoRefreshToggle',
      'lastUpdatedLine', 'profileSearchInput', 'profileStatusFilter', 'banksTableBody', 'banksEmpty',
-     'recentScansBody', 'recentScansEmpty', 'vaultHealth', 'scansCards', 'bankDrawer', 'bankDrawerBody',
+     'recentScansBody', 'recentScansEmpty', 'vaultHealth', 'heldPaymentsBody', 'scansCards', 'bankDrawer', 'bankDrawerBody',
      'bankDrawerCloseBtn', 'viewAllScansBtn', 'sidebarCollapseBtn', 'filterToggleBtn', 'scanFilterBar',
      'overviewSection', 'banksSection', 'scansSection', 'researchBody', 'researchSection', 'scansError', 'profilesError', 'globalSearchResults', 'banksPager', 'scansPager', 'adminLogNavLink', 'bottomAdminLogLink', 'bottomResearchLink', 'researchNavLink'
     ].forEach(function (id) { els[id] = $(id); });
@@ -2314,8 +2521,82 @@
       els.bankDrawerBody.innerHTML = Core.renderBankDetailHtml(profile, state.scans) +
         Core.renderPersonControlHtml(profile, state.scans) +
         '<div id="blockActionSlot">' + blockActionHtml(profile) + '</div>' +
-        '<div id="deviceActionSlot">' + deviceActionHtml(profile) + '</div>';
+        '<div id="deviceActionSlot">' + deviceActionHtml(profile) + '</div>' +
+        '<div id="recoveryActionSlot">' + recoveryActionHtml(profile) + '</div>';
       els.bankDrawer.hidden = false;
+    }
+
+    /* v118: the drawer's Device recovery card (grant / revoke)
+       — its own state and slot, like the Devices card. */
+    function recoveryActionHtml(profile) {
+      if (drawerRecoveryUi.biomId !== profile.biomId) {
+        drawerRecoveryUi = { biomId: profile.biomId, busy: false, message: '', tone: '' };
+      }
+      return Core.renderRecoveryControlHtml(profile, {
+        adminKeyPresent: !!(sessionCreds && sessionCreds.adminKey),
+        busy: drawerRecoveryUi.busy,
+        message: drawerRecoveryUi.message, tone: drawerRecoveryUi.tone
+      });
+    }
+
+    function rerenderRecoveryAction(profile) {
+      var slot = document.getElementById('recoveryActionSlot');
+      if (slot) slot.innerHTML = recoveryActionHtml(profile);
+    }
+
+    function runRecoveryAction(profile, action) {
+      if (!sessionCreds || !sessionCreds.adminKey || drawerRecoveryUi.busy) return;
+      drawerRecoveryUi.busy = true;
+      drawerRecoveryUi.message = '';
+      rerenderRecoveryAction(profile);
+      Core.adminRecovery(sessionCreds.endpoint, sessionCreds.adminKey, profile.biomId, action)
+        .then(function (res) {
+          drawerRecoveryUi.busy = false;
+          drawerRecoveryUi.tone = 'ok';
+          if (action === 'grant') {
+            profile.recoveryGrant = res && res.recoveryGrant ? res.recoveryGrant : profile.recoveryGrant;
+            drawerRecoveryUi.message = 'Recovery granted. For the next 24 hours this account can be re-enrolled on a new device; the grant is consumed the moment a re-enrolment lands.';
+          } else {
+            profile.recoveryGrant = null;
+            drawerRecoveryUi.message = 'Recovery grant revoked. No re-enrolment can use it now.';
+          }
+          if (res && res.auditWarning) {
+            drawerRecoveryUi.tone = 'err';
+            drawerRecoveryUi.message += ' Warning: ' + res.auditWarning + ' — this action is not in the admin log.';
+          }
+          rerenderRecoveryAction(profile);
+          loadAdminLog();
+        })
+        .catch(function (err) {
+          drawerRecoveryUi.busy = false;
+          drawerRecoveryUi.tone = 'err';
+          drawerRecoveryUi.message = adminErrorMessage(err);
+          rerenderRecoveryAction(profile);
+        });
+    }
+
+    /* v118: the Chairman's cancel on a held payment. On
+       success the sections reload (the existing refresh
+       pattern) so the row re-renders in its new state. */
+    function runPaymentCancel(id) {
+      if (!sessionCreds || !sessionCreds.adminKey || !id || paymentsUi.busyId) return;
+      paymentsUi.busyId = id;
+      paymentsUi.message = '';
+      renderAll();
+      Core.adminPaymentsCancel(sessionCreds.endpoint, sessionCreds.adminKey, id)
+        .then(function () {
+          paymentsUi.busyId = '';
+          paymentsUi.tone = 'ok';
+          paymentsUi.message = 'Payment cancelled. The held amount is released back to the customer.';
+          refresh();
+          loadAdminLog();
+        })
+        .catch(function (err) {
+          paymentsUi.busyId = '';
+          paymentsUi.tone = 'err';
+          paymentsUi.message = adminErrorMessage(err);
+          renderAll();
+        });
     }
 
     /* v87: the drawer's Devices card (owner device revoke /
@@ -2480,7 +2761,18 @@
           runDeviceAction(profile, false);
         } else if (action === 'device-revoke-confirm') {
           runDeviceAction(profile, true);
+        } else if (action === 'recovery-grant') {
+          runRecoveryAction(profile, 'grant');
+        } else if (action === 'recovery-revoke') {
+          runRecoveryAction(profile, 'revoke');
         }
+      });
+    }
+    if (els.heldPaymentsBody) {
+      els.heldPaymentsBody.addEventListener('click', function (ev) {
+        var btn = ev.target.closest ? ev.target.closest('[data-action="payment-cancel"]') : null;
+        if (!btn) return;
+        runPaymentCancel(btn.getAttribute('data-payment-id'));
       });
     }
     if (els.bankDrawerCloseBtn) {

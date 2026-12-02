@@ -839,9 +839,9 @@ async function main() {
      app.js could silently outlive a deploy (the app's v103
      trap, lighter form). The HTML now loads versioned assets
      and the stamp must match the one app.js carries. */
-  check('V87 SHELL index.html loads versioned assets matching the app.js build stamp (v88 named pin change: the console carries the v88 release stamp for the combined v114+v115+v116 push)',
+  check('V87 SHELL index.html loads versioned assets matching the app.js build stamp (v89 named pin change: the console carries the v89 release stamp for the v118 security round)',
     pageHtml.indexOf('app.js?v=' + Core.BUILD_STAMP) !== -1 && pageHtml.indexOf('styles.css?v=' + Core.BUILD_STAMP) !== -1 &&
-    Core.BUILD_STAMP === 'v88');
+    Core.BUILD_STAMP === 'v89');
 
   /* v116 (numbers + live dashboard + master reset — the
      Chairman's orders, 2026-12-01): the live counters, the
@@ -899,6 +899,158 @@ async function main() {
   check('V116 LIVE index.html carries the master-reset Settings card and the 5 s live label',
     pageHtml.indexOf('id="masterResetBody"') !== -1 && pageHtml.indexOf('Development — master reset') !== -1 &&
     pageHtml.indexOf('auto-refresh 5s') !== -1);
+
+  /* ---------- v118: held payments, duress alerts, device recovery ---------- */
+  const NOW118 = 1765000000000;
+  const PROFILES118 = [
+    { biomId: 'TSGB1', name: 'Ayesha Rahman', hand: 'right', version: 6, deleted: false, ownerDeviceId: 'dev-owner-1', deviceIds: ['dev-claimed-2'], recoveryGrant: { grantedTs: NOW118 - 3600000, expiresTs: NOW118 + 23 * 3600000 } },
+    { biomId: 'TSGB2', name: 'Rahim Uddin', hand: 'left', version: 3, deleted: false, ownerDeviceId: 'dev-owner-9', deviceIds: [], recoveryGrant: null }
+  ];
+  const PAYMENTS118 = [
+    { id: 'pay-held-amount', biomId: 'TSGB1', amount: 15000, store: 'Shwapno', ts: NOW118 - 1800000, duress: false, state: 'held', heldReason: 'amount', releaseAt: NOW118 + 5400000, writerDeviceId: 'dev-owner-1', receivedTs: NOW118 - 1740000, version: 1 },
+    { id: 'pay-held-duress', biomId: 'TSGB2', amount: 2500, store: 'Meena Bazar', ts: NOW118 - 7200000, duress: true, state: 'held', heldReason: 'duress', releaseAt: null, writerDeviceId: 'dev-term-3', receivedTs: NOW118 - 7140000, version: 1 },
+    { id: 'pay-settled', biomId: 'TSGB1', amount: 450, store: 'Local Tea Stall', ts: NOW118 - 86400000, duress: false, state: 'settled', writerDeviceId: 'dev-owner-1', receivedTs: NOW118 - 86340000, version: 1 },
+    { id: 'pay-cancelled', biomId: 'TSGB2', amount: 12000, store: 'Agora', ts: NOW118 - 172800000, duress: false, state: 'cancelled', heldReason: 'amount', releaseAt: NOW118 - 165600000, writerDeviceId: 'dev-owner-9', receivedTs: NOW118 - 172740000, version: 2, cancelledBy: 'chairman', cancelledTs: NOW118 - 170000000 }
+  ];
+  const heldHtml = Core.renderHeldPaymentsHtml(PAYMENTS118, PROFILES118, { adminKeyPresent: true, now: NOW118 });
+  check('V118 PAYMENTS the section resolves the person name + Biom ID from the profiles by biomId',
+    heldHtml.indexOf('Ayesha Rahman') !== -1 && heldHtml.indexOf('TSGB1') !== -1 && heldHtml.indexOf('Rahim Uddin') !== -1);
+  check('V118 PAYMENTS state badges read Held — amount / Held — duress / Settled / Cancelled (duress labelled plainly in the owner console)',
+    heldHtml.indexOf('Held — amount') !== -1 && heldHtml.indexOf('Held — duress') !== -1 &&
+    heldHtml.indexOf('>Settled</span>') !== -1 && heldHtml.indexOf('>Cancelled</span>') !== -1);
+  check('V118 PAYMENTS amounts and stores render (money formatted, store named)',
+    heldHtml.indexOf('BDT 15,000') !== -1 && heldHtml.indexOf('Shwapno') !== -1 && heldHtml.indexOf('Meena Bazar') !== -1);
+  check('V118 PAYMENTS the amount-held row shows its release time; the duress row states it is held until cancelled (never auto-settles)',
+    heldHtml.indexOf(Core.fmtDhaka(NOW118 + 5400000)) !== -1 && heldHtml.indexOf('Held until cancelled') !== -1);
+  check('V118 PAYMENTS the received time rides with a human age',
+    heldHtml.indexOf(Core.fmtDhaka(NOW118 - 1740000)) !== -1 && heldHtml.indexOf('29 min ago') !== -1);
+  check('V118 PAYMENTS a Cancel button rides ONLY on effectively-held rows, keyed by payment id',
+    heldHtml.indexOf('data-action="payment-cancel" data-payment-id="pay-held-amount"') !== -1 &&
+    heldHtml.indexOf('data-action="payment-cancel" data-payment-id="pay-held-duress"') !== -1 &&
+    heldHtml.indexOf('data-payment-id="pay-settled"') === -1 && heldHtml.indexOf('data-payment-id="pay-cancelled"') === -1 &&
+    (heldHtml.match(/data-action="payment-cancel"/g) || []).length === 2);
+  check('V118 PAYMENTS without an admin key no Cancel button renders and the section says why',
+    Core.renderHeldPaymentsHtml(PAYMENTS118, PROFILES118, { adminKeyPresent: false, now: NOW118 }).indexOf('data-action="payment-cancel"') === -1 &&
+    Core.renderHeldPaymentsHtml(PAYMENTS118, PROFILES118, { adminKeyPresent: false, now: NOW118 }).indexOf('admin key') !== -1);
+  check('V118 PAYMENTS the busy row disables its own button (no double-fire)',
+    Core.renderHeldPaymentsHtml(PAYMENTS118, PROFILES118, { adminKeyPresent: true, busyId: 'pay-held-amount', now: NOW118 })
+      .indexOf('data-payment-id="pay-held-amount" disabled') !== -1);
+  check('V118 PAYMENTS an empty list renders the honest empty state',
+    Core.renderHeldPaymentsHtml([], PROFILES118, { adminKeyPresent: true }).indexOf('No payments yet') !== -1 &&
+    Core.renderHeldPaymentsHtml(null, PROFILES118, {}).indexOf('No payments yet') !== -1);
+  const hostilePay = Core.renderHeldPaymentsHtml([
+    { id: 'pay-x', biomId: 'TSGB1', amount: 100, store: '<script>alert(4)</script>', ts: NOW118, duress: false, state: 'settled', receivedTs: NOW118, version: 1 }
+  ], PROFILES118, { adminKeyPresent: true, now: NOW118 });
+  check('V118 ESCAPING a hostile store name in the payments table renders as text',
+    hostilePay.indexOf('<script>alert(4)</script>') === -1 && hostilePay.indexOf('&lt;script&gt;') !== -1);
+  check('V118 AGE fmtAge buckets honestly (just now / minutes / hours / days; future or invalid is blank)',
+    Core.fmtAge(NOW118 - 30000, NOW118) === 'just now' && Core.fmtAge(NOW118 - 29 * 60000, NOW118) === '29 min ago' &&
+    Core.fmtAge(NOW118 - 3 * 3600000, NOW118) === '3 h ago' && Core.fmtAge(NOW118 - 2 * 86400000, NOW118) === '2 d ago' &&
+    Core.fmtAge(NOW118 + 1000, NOW118) === '' && Core.fmtAge('soon', NOW118) === '');
+
+  const sec118 = await Core.loadSections('https://api.test', 'rk', function (url) {
+    return url.indexOf('/api/scans') !== -1
+      ? okFetch({ scans: [] })()
+      : okFetch({ profiles: PROFILES118, demoPayments: PAYMENTS118 })();
+  });
+  check('V118 LOAD the full summary body carries demoPayments through loadSections',
+    sec118.profiles.ok === true && Array.isArray(sec118.profiles.demoPayments) && sec118.profiles.demoPayments.length === 4 &&
+    sec118.profiles.demoPayments[1].heldReason === 'duress');
+
+  const cancelCalls = [];
+  const cancelRes = await Core.adminPaymentsCancel('https://api.test/', 'admin-key-1', 'pay-held-duress', function (url, opts) {
+    cancelCalls.push({ url: url, opts: opts });
+    return Promise.resolve({ status: 200, ok: true, json: function () { return Promise.resolve({ ok: true, payment: { id: 'pay-held-duress', state: 'cancelled', cancelledBy: 'chairman' } }); } });
+  });
+  check('V118 ADMIN payments-cancel POSTs {id} to /api/admin/payments-cancel with the admin key in the header only',
+    cancelRes.payment.state === 'cancelled' && cancelCalls[0].url === 'https://api.test/api/admin/payments-cancel' &&
+    cancelCalls[0].opts.method === 'POST' && cancelCalls[0].opts.headers['x-admin-key'] === 'admin-key-1' &&
+    cancelCalls[0].url.indexOf('admin-key-1') === -1 && JSON.parse(cancelCalls[0].opts.body).id === 'pay-held-duress');
+  let cancel409 = null;
+  try {
+    await Core.adminPaymentsCancel('https://api.test', 'ak', 'pay-settled', function () {
+      return Promise.resolve({ status: 409, ok: false, json: function () { return Promise.resolve({ error: 'payment is not held', state: 'settled' }); } });
+    });
+  } catch (e) { cancel409 = e; }
+  check('V118 ADMIN a 409 (not held) keeps its body on the error so the UI can state the refusal plainly',
+    !!cancel409 && cancel409.status === 409 && cancel409.body.error === 'payment is not held');
+
+  const LOG118 = [
+    { id: 'l1', ts: NOW118 - 3600000, action: 'duress-alert', actor: 'system', biomId: 'TSGB2', scanId: 'scan-d1', reason: '' },
+    { id: 'l2', ts: NOW118 - 3500000, action: 'duress-alert', actor: 'system', biomId: 'TSGB1', scanId: 'scan-d2', reason: '' },
+    { id: 'l3', ts: NOW118 - 3400000, action: 'device-claim', actor: 'device', biomId: 'TSGB1', reason: '' },
+    { id: 'l4', ts: NOW118 - 3300000, action: 'recovery-grant', actor: 'chairman', biomId: 'TSGB1', reason: '' },
+    { id: 'l5', ts: NOW118 - 3200000, action: 'recovery-revoke', actor: 'chairman', biomId: 'TSGB1', reason: '' },
+    { id: 'l6', ts: NOW118 - 3100000, action: 'recovery-reenrol', actor: 'device', biomId: 'TSGB1', reason: '' },
+    { id: 'l7', ts: NOW118 - 3000000, action: 'payment-cancel', actor: 'chairman', biomId: 'TSGB2', reason: '' }
+  ];
+  const logHtml118 = Core.renderAdminLogHtml(LOG118, {});
+  check('V118 LOG a duress-alert entry renders the distinct Duress alert badge (never the default Unblock badge)',
+    logHtml118.indexOf('>Duress alert</span>') !== -1 && (logHtml118.match(/Duress alert/g) || []).length === 2 &&
+    logHtml118.indexOf('>Unblock</span>') === -1);
+  check('V118 LOG the other new actions badge sensibly (Device claim / Recovery grant / Recovery revoke / Recovery re-enrol / Payment cancel)',
+    logHtml118.indexOf('>Device claim</span>') !== -1 && logHtml118.indexOf('>Recovery grant</span>') !== -1 &&
+    logHtml118.indexOf('>Recovery revoke</span>') !== -1 && logHtml118.indexOf('>Recovery re-enrol</span>') !== -1 &&
+    logHtml118.indexOf('>Payment cancel</span>') !== -1);
+  check('V118 LOG device-actor entries name the Device as actor',
+    logHtml118.indexOf('>Device</td>') !== -1);
+  const stats118 = Core.computeStats([], PROFILES118, null, LOG118);
+  check('V118 STATS duressAlerts counts duress-alert log entries only',
+    stats118.duressAlerts === 2, 'duress=' + stats118.duressAlerts);
+  check('V118 STATS with no log loaded the count is an honest 0 and the card still renders',
+    Core.computeStats([], PROFILES118).duressAlerts === 0 &&
+    Core.renderStatsHtml(Core.computeStats([], PROFILES118)).indexOf('Duress alerts') !== -1 &&
+    Core.renderStatsHtml(stats118).indexOf('Duress alerts') !== -1);
+
+  const recHtml = Core.renderRecoveryControlHtml(PROFILES118[0], { adminKeyPresent: true, now: NOW118 });
+  check('V118 RECOVERY the drawer card names the owner device and every authorised device',
+    recHtml.indexOf('Device recovery') !== -1 && recHtml.indexOf('dev-owner-1') !== -1 && recHtml.indexOf('dev-claimed-2') !== -1);
+  check('V118 RECOVERY an active grant reads Active until its Dhaka expiry, with a Revoke control',
+    recHtml.indexOf('Active until ' + Core.fmtDhaka(NOW118 + 23 * 3600000)) !== -1 &&
+    recHtml.indexOf('data-action="recovery-revoke"') !== -1 && recHtml.indexOf('data-action="recovery-grant"') !== -1);
+  check('V118 RECOVERY the copy states the contract plainly (24 hours, palm bank re-captured, number + money mirrors stay, grant consumed)',
+    recHtml.indexOf('within 24 hours') !== -1 && recHtml.indexOf('re-captured') !== -1 &&
+    recHtml.indexOf('account number and the money mirrors stay') !== -1 && recHtml.indexOf('consumed') !== -1);
+  const recNone = Core.renderRecoveryControlHtml(PROFILES118[1], { adminKeyPresent: true, now: NOW118 });
+  check('V118 RECOVERY no grant and no authorised devices read None, with a Grant control and no Revoke',
+    recNone.indexOf('<dt>Recovery grant</dt><dd>None</dd>') !== -1 && recNone.indexOf('<dt>Authorised devices</dt><dd>None</dd>') !== -1 &&
+    recNone.indexOf('data-action="recovery-grant"') !== -1 && recNone.indexOf('data-action="recovery-revoke"') === -1);
+  const recExpired = Core.renderRecoveryControlHtml(
+    { biomId: 'TSGB3', name: 'Expired', deleted: false, ownerDeviceId: 'dev-o3', deviceIds: [], recoveryGrant: { grantedTs: NOW118 - 90000000, expiresTs: NOW118 - 3600000 } },
+    { adminKeyPresent: true, now: NOW118 });
+  check('V118 RECOVERY an expired grant reads None with its expiry stated (never shown as active)',
+    recExpired.indexOf('None (the last grant expired') !== -1 && recExpired.indexOf('Active until') === -1 &&
+    recExpired.indexOf('data-action="recovery-revoke"') === -1);
+  check('V118 RECOVERY without an admin key the card explains itself and offers no grant/revoke button',
+    Core.renderRecoveryControlHtml(PROFILES118[0], { adminKeyPresent: false, now: NOW118 }).indexOf('data-action="recovery-grant"') === -1 &&
+    Core.renderRecoveryControlHtml(PROFILES118[0], { adminKeyPresent: false, now: NOW118 }).indexOf('not set up on this browser') !== -1);
+  check('V118 RECOVERY a tombstone renders no recovery card',
+    Core.renderRecoveryControlHtml({ biomId: 'TSGB9', deleted: true, ownerDeviceId: 'dev-x' }, { adminKeyPresent: true }) === '');
+  const recCalls = [];
+  const recFetch = function (url, opts) {
+    recCalls.push({ url: url, opts: opts });
+    return Promise.resolve({ status: 200, ok: true, json: function () { return Promise.resolve({ ok: true, biomId: 'TSGB1', recoveryGrant: { grantedTs: NOW118, expiresTs: NOW118 + 86400000 } }); } });
+  };
+  const grantRes = await Core.adminRecovery('https://api.test/', 'admin-key-1', 'TSGB1', 'grant', recFetch);
+  check('V118 ADMIN recovery grant POSTs {biomId, action:grant} to /api/admin/recovery with the admin key in the header only',
+    grantRes.recoveryGrant.expiresTs === NOW118 + 86400000 && recCalls[0].url === 'https://api.test/api/admin/recovery' &&
+    recCalls[0].opts.method === 'POST' && recCalls[0].opts.headers['x-admin-key'] === 'admin-key-1' &&
+    recCalls[0].url.indexOf('admin-key-1') === -1 &&
+    JSON.parse(recCalls[0].opts.body).biomId === 'TSGB1' && JSON.parse(recCalls[0].opts.body).action === 'grant');
+  await Core.adminRecovery('https://api.test', 'admin-key-1', 'TSGB1', 'revoke', recFetch);
+  check('V118 ADMIN recovery revoke sends action:revoke for the same person',
+    JSON.parse(recCalls[1].opts.body).action === 'revoke' && JSON.parse(recCalls[1].opts.body).biomId === 'TSGB1');
+
+  check('V118 WIRING the held-payments section lives in the main view and the drawer carries the recovery slot',
+    pageHtml.indexOf('id="paymentsSection"') !== -1 && pageHtml.indexOf('id="heldPaymentsBody"') !== -1 &&
+    pageHtml.indexOf('id="paymentsSection"') > pageHtml.indexOf('id="overviewSection"') &&
+    pageHtml.indexOf('id="paymentsSection"') < pageHtml.indexOf('id="banksSection"') &&
+    dashAppSrc.indexOf('id="recoveryActionSlot"') !== -1 && dashAppSrc.indexOf('Core.renderRecoveryControlHtml(profile') !== -1 &&
+    dashAppSrc.indexOf('Core.renderHeldPaymentsHtml(state.demoPayments, state.profiles') !== -1);
+  check('V118 WIRING the cancel + recovery actions run through the admin-key machinery and reload afterwards',
+    dashAppSrc.indexOf('Core.adminPaymentsCancel(sessionCreds.endpoint, sessionCreds.adminKey') !== -1 &&
+    dashAppSrc.indexOf('Core.adminRecovery(sessionCreds.endpoint, sessionCreds.adminKey') !== -1 &&
+    dashAppSrc.indexOf("action === 'recovery-grant'") !== -1 && dashAppSrc.indexOf("action === 'recovery-revoke'") !== -1);
 
   console.log('\n' + (fail === 0 ? 'ALL DASHBOARD TESTS PASSED (' + pass + ')' : fail + ' FAILURES, ' + pass + ' passed'));
   process.exit(fail === 0 ? 0 : 1);

@@ -16,7 +16,7 @@
 <!-- TSG Biom Control dashboard v83 (Phase 2 rebuild) -->
 <title>TSG Biom Control — TwoSide Group</title>
 <meta name="description" content="Control dashboard for the TSG BIOM palm biometric system. Shows the scan records and palm banks your devices sync to your own TSG Biom API.">
-<link rel="stylesheet" href="styles.css?v=v88">
+<link rel="stylesheet" href="styles.css?v=v89">
 </head>
 <body>
 
@@ -296,6 +296,27 @@
       </div>
     </section>
 
+    <!-- Held payments (v118: the anti-robbery hold system) —
+         demo Biom Pay payments from the summary response. A
+         payment at or over the hold threshold waits out its
+         release window; a payment authorised with the safety
+         (duress) palm is held until cancelled — and is labelled
+         duress plainly here, in the owner console only. -->
+    <section aria-labelledby="paymentsHeading" id="paymentsSection">
+      <h2 class="section-title" id="paymentsHeading">Held payments</h2>
+      <div class="card panel">
+        <div class="panel-head"><h3>Biom Pay payments</h3></div>
+        <p class="muted">
+          Every Biom Pay payment, newest first. A large payment is held for its release
+          window, then settles on its own. A payment authorised with the customer's
+          safety (duress) palm is held as duress and never settles on its own — only the
+          customer's own cancel, or yours here, moves it. Cancelling releases the held
+          amount back to the customer.
+        </p>
+        <div id="heldPaymentsBody"></div>
+      </div>
+    </section>
+
     <!-- Palm Banks -->
     <section aria-labelledby="profilesHeading" id="banksSection">
       <h2 class="section-title" id="profilesHeading">People</h2>
@@ -396,7 +417,7 @@
   </section>
 
   <footer class="foot">
-    <p>TSG Biom Control &middot; Console build v88 &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
+    <p>TSG Biom Control &middot; Console build v89 &middot; Data comes only from your own TSG Biom API. Matching always happens on the device; this page only displays synced records.</p>
   </footer>
 
   </main>
@@ -421,6 +442,6 @@
   <a class="bottom-nav-link" href="#" id="bottomSettingsLink"><svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.1"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M18.4 5.6l-1.8 1.8M7.4 16.6l-1.8 1.8"/></svg><span>Settings</span></a>
 </nav>
 
-<script src="app.js?v=v88"></script>
+<script src="app.js?v=v89"></script>
 </body>
 </html>
